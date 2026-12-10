@@ -47,6 +47,10 @@ void checkArmyFits(const std::vector<UnitRecord>& army, int limit, const char* t
 }
 
 void validate(const SaveData& data) {
+    for (auto formation : data.formations) {
+        if (formation != Formation::Column && formation != Formation::Triple && formation != Formation::Wall)
+            throw DataError("неизвестное построение");
+    }
     if (data.costLimit <= 0) {
         throw DataError("лимит цены должен быть больше нуля");
     }
@@ -173,6 +177,8 @@ void SaveService::write(const SaveData& data, std::ostream& out) {
     out << "limit;" << data.costLimit << "\n";
     out << "seed;" << data.seed << "\n";
     out << "turn;" << data.turn << "\n";
+    out << "formations;" << static_cast<int>(data.formations[0]) << ";"
+        << static_cast<int>(data.formations[1]) << "\n";
     writeRecords(out, 0, data.armyA);
     writeRecords(out, 1, data.armyB);
 }
@@ -206,7 +212,7 @@ SaveData SaveService::read(std::istream& in, const std::string& source) {
                             Header + ";N»");
         }
         int version = dataformat::parseInt(head[1], "версия");
-        if (version != SupportedVersion) {
+        if (version != 2 && version != SupportedVersion) {
             throw DataError("версия сохранения " + std::to_string(version) +
                             " не поддерживается, нужна " + std::to_string(SupportedVersion));
         }
@@ -227,6 +233,15 @@ SaveData SaveService::read(std::istream& in, const std::string& source) {
         expectFields(turn, "turn", 2);
         data.turn = dataformat::parseInt(turn[1], "номер хода");
 
+        if (version >= 3) {
+            const auto fields = nextFields(reader, "formations;A;B");
+            expectFields(fields, "formations", 3);
+            for (std::size_t i = 0; i < data.formations.size(); ++i) {
+                int value = dataformat::parseInt(fields[i + 1], "построение");
+                if (value < 0 || value > 2) throw DataError("неизвестное построение");
+                data.formations[i] = static_cast<Formation>(value);
+            }
+        }
         data.armyA = readArmy(reader, 0);
         data.armyB = readArmy(reader, 1);
         std::string extra;

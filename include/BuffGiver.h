@@ -22,9 +22,9 @@ public:
     void newTurn() { usedThisTurn_ = false; }
     bool usedThisTurn() const { return usedThisTurn_; }
 
-    // lightIndex - место лёгкого в строю. Соседи - места lightIndex-1 и lightIndex+1.
+    // lightIndex - место лёгкого в строю. Соседи находятся на расстоянии одной клетки.
     // Бонус получает случайный живой тяжёлый сосед; тяжёлого в обёртке опознаём по kind().
-    Result tryGrant(Army& army, std::size_t lightIndex, std::mt19937& rng);
+    Result tryGrant(Army& army, std::size_t lightIndex, std::mt19937& rng, Army* enemy = nullptr);
 
 private:
     int chance_;

@@ -3,6 +3,8 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -104,4 +106,87 @@ std::vector<SaveSummary> SaveSlots::list(const std::string& dir) {
         return a.name < b.name;
     });
     return result;
+}
+
+namespace {
+using FileContents = std::optional<std::string>;
+
+FileContents readContents(const fs::path& path) {
+    const auto status = fs::symlink_status(path);
+    if (!fs::exists(status)) return std::nullopt;
+    if (!fs::is_regular_file(status)) throw DataError("ожидался обычный файл сохранения");
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw DataError("не удалось открыть сохранение");
+    std::ostringstream bytes;
+    bytes << input.rdbuf();
+    if (input.bad() || bytes.bad()) throw DataError("не удалось прочитать сохранение");
+    return bytes.str();
+}
+
+void changeFile(const fs::path& path, const FileContents& expected, const FileContents& contents) {
+    if (path.has_parent_path()) fs::create_directories(path.parent_path());
+    // Отдельная временная папка рядом с файлом: rename выполняется на том же томе.
+    auto scratch = path;
+    scratch += ".writing";
+    if (!fs::create_directory(scratch)) throw DataError("сохранение занято другой записью");
+    auto temp = scratch / "contents";
+    try {
+        if (readContents(path) != expected) throw DataError("сохранение изменено после команды");
+        if (contents) {
+            std::ofstream output(temp, std::ios::binary);
+            output.write(contents->data(), static_cast<std::streamsize>(contents->size()));
+            output.close();
+            if (!output) throw DataError("не удалось записать сохранение");
+            fs::rename(temp, path);
+        } else if (!fs::remove(path)) {
+            throw DataError("сохранение уже отсутствует");
+        }
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(temp, ignored);
+        fs::remove(scratch, ignored);
+        throw;
+    }
+    std::error_code ignored;
+    fs::remove(scratch, ignored);
+}
+} // namespace
+
+void SaveFileHistory::Command::execute() const { changeFile(path, before, after); }
+void SaveFileHistory::Command::undo() const { changeFile(path, after, before); }
+
+void SaveFileHistory::execute(Command command) {
+    if (command.before == command.after) return;
+    commands_.reserve(cursor_ + 1);
+    command.execute();
+    commands_.resize(cursor_);
+    commands_.push_back(std::move(command));
+    ++cursor_;
+}
+
+void SaveFileHistory::save(const std::string& path, const SaveData& data) {
+    std::ostringstream serialized;
+    SaveService::write(data, serialized);
+    execute({path, readContents(path), serialized.str()});
+}
+
+bool SaveFileHistory::erase(const std::string& path) {
+    auto before = readContents(path);
+    if (!before) return false;
+    execute({path, std::move(before), std::nullopt});
+    return true;
+}
+
+void SaveFileHistory::undo() {
+    if (canUndo()) {
+        commands_[cursor_ - 1].undo();
+        --cursor_;
+    }
+}
+
+void SaveFileHistory::redo() {
+    if (canRedo()) {
+        commands_[cursor_].redo();
+        ++cursor_;
+    }
 }

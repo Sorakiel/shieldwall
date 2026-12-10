@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <istream>
 #include <ostream>
@@ -22,6 +23,7 @@ struct SaveData {
     int turn = 0;             // сколько ходов уже сыграно, в Recruitment всегда 0
     std::vector<UnitRecord> armyA;
     std::vector<UnitRecord> armyB;
+    std::array<Formation, 2> formations{Formation::Column, Formation::Column};
 };
 
 class SaveService {
@@ -37,5 +39,5 @@ public:
     static SaveData read(std::istream& in, const std::string& source);
     static SaveData loadFromFile(const std::string& path);
 
-    static constexpr int SupportedVersion = 2;
+    static constexpr int SupportedVersion = 3;
 };

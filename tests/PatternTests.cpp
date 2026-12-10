@@ -111,6 +111,62 @@ void testWoundedClone() {
     }
 }
 
+void testFormationAbilities() {
+    Army army, enemy;
+    const auto catalog = loadDefault();
+    army.setFormation(Formation::Triple);
+    enemy.add(make(catalog, UnitKind::Heavy, "Враг"));
+    army.add(make(catalog, UnitKind::Light, "Передовой"));
+    army.add(std::make_unique<Mage>("Маг", 20, 1, 100, 1, 0, 10));
+    army.add(make(catalog, UnitKind::Heavy, "Справа"));
+    army.add(make(catalog, UnitKind::Heavy, "Сзади"));
+    std::mt19937 rng(1);
+    BuffGiver giver(100);
+    CHECK(!giver.tryGrant(army, 0, rng, &enemy).granted);
+    CHECK(army.layout().distance(2, 3, army.size()) == 3);
+    auto* mage = dynamic_cast<Mage*>(army.at(1));
+    CHECK(mage->cast(army, 1, rng, &enemy).success); // сосед слева, напротив мага пусто
+    army.at(0)->takeDamage(1000);
+    army.removeDead();
+    CHECK(army.facesEnemy(0, &enemy) && !army.facesEnemy(1, &enemy));
+    army.setFormation(Formation::Wall);
+    CHECK(army.layout().distance(0, 2, army.size()) == 2);
+}
+
+void testDamagePublisher() {
+    struct Listener : DamageObserver {
+        int hits = 0, deaths = 0, lastHp = -1;
+        std::string name;
+        void onDamage(const DamageNotice& hit) override {
+            ++hits;
+            deaths += hit.killed();
+            lastHp = hit.hpAfter;
+            name = hit.unit.name();
+        }
+    };
+    auto listener = std::make_shared<Listener>();
+    auto catalog = loadDefault();
+    auto soldier = make(catalog, UnitKind::Heavy, "Страж");
+    soldier->subscribe(listener);
+    soldier = decorate(decorate(std::move(soldier), BuffKind::Helmet), BuffKind::Shield);
+    soldier->subscribe(listener);
+    soldier->takeDamage(1);
+    CHECK(listener->hits == 1 && listener->name == soldier->name());
+    soldier->clone()->takeDamage(1000);
+    CHECK(listener->hits == 1);
+    soldier->takeDamage(1000);
+    CHECK(listener->deaths == 1 && listener->lastHp == 0);
+    soldier->unsubscribe(listener);
+    soldier->takeDamage(1);
+    CHECK(listener->hits == 2);
+    auto fort = make(catalog, UnitKind::GulyayGorod, "Щит");
+    fort->subscribe(listener);
+    fort->takeDamage(1);
+    CHECK(listener->hits == 3 && listener->lastHp == 850);
+    fort->takeDamage(10);
+    CHECK(listener->hits == 4 && listener->lastHp == 844);
+}
+
 void testMage() {
     UnitCatalog c = loadDefault();
     std::mt19937 rng(7);
@@ -249,22 +305,23 @@ void testBuffNotRepeated() {
         std::mt19937 rng(seed);
         BuffGiver giver(100);
         Army a;
+        a.add(make(c, UnitKind::Archer, "Передовой"));
         a.add(make(c, UnitKind::Light, "Л"));
         a.add(make(c, UnitKind::Heavy, "Т"));
         std::vector<int> seen;
         for (int turn = 0; turn < 4; ++turn) {
             giver.newTurn();
-            auto r = giver.tryGrant(a, 0, rng);
+            auto r = giver.tryGrant(a, 1, rng);
             CHECK(r.granted);
             CHECK(std::find(seen.begin(), seen.end(), static_cast<int>(r.buff)) == seen.end());
             seen.push_back(static_cast<int>(r.buff));
         }
-        CHECK(hasBuff(*a.at(1), BuffKind::Helmet) && hasBuff(*a.at(1), BuffKind::Shield) &&
-              hasBuff(*a.at(1), BuffKind::Spear) && hasBuff(*a.at(1), BuffKind::Horse));
-        const std::string name = a.at(1)->name();
+        CHECK(hasBuff(*a.at(2), BuffKind::Helmet) && hasBuff(*a.at(2), BuffKind::Shield) &&
+              hasBuff(*a.at(2), BuffKind::Spear) && hasBuff(*a.at(2), BuffKind::Horse));
+        const std::string name = a.at(2)->name();
         giver.newTurn();
-        CHECK(!giver.tryGrant(a, 0, rng).granted);   // все бонусы выданы, больше давать нечего
-        CHECK(a.at(1)->name() == name);
+        CHECK(!giver.tryGrant(a, 1, rng).granted);   // все бонусы выданы, больше давать нечего
+        CHECK(a.at(2)->name() == name);
     }
 }
 
@@ -349,7 +406,9 @@ void testSaveRoundTrip() {
 int main() {
     testCatalogHasNewTypes();
     testBadNewSpecs();
+    testDamagePublisher();
     testMage();
+    testFormationAbilities();
     testCloneNumbers();
     testWoundedClone();
     testHealer();

@@ -30,17 +30,14 @@ std::unique_ptr<Unit> Mage::clone() const {
     return std::make_unique<Mage>(*this);
 }
 
-Mage::CastResult Mage::cast(Army& own, std::size_t position, std::mt19937& rng) const {
+Mage::CastResult Mage::cast(Army& own, std::size_t position, std::mt19937& rng, Army* enemy) const {
     CastResult result;
-    if (position == 0 || position >= own.size())
+    if (position >= own.size() || own.facesEnemy(position, enemy))
         return result; // первый ряд не колдует
 
-    const std::size_t from = position > static_cast<std::size_t>(range_) ? position - range_ : 0;
-    const std::size_t to = std::min(own.size() - 1, position + static_cast<std::size_t>(range_));
-
     std::vector<std::size_t> candidates;
-    for (std::size_t i = from; i <= to; ++i) {
-        if (i == position)
+    for (std::size_t i = 0; i < own.size(); ++i) {
+        if (i == position || own.layout().distance(i, position, own.size()) > static_cast<std::size_t>(range_))
             continue;
         Unit* unit = own.at(i);
         if (unit->isAlive() && dynamic_cast<IClonable*>(unit) != nullptr) {

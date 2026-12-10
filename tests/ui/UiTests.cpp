@@ -101,7 +101,8 @@ namespace {
         const std::string first = menuOutput(script, catalog);
         CHECK(first == menuOutput(script, catalog));
         CHECK(contains(first, "Введите целое число от 10"));
-        CHECK(contains(first, "Введите целое число от 0 до 8"));
+        CHECK(contains(first, "Введите целое число от 0 до 10"));
+        CHECK(contains(first, "Отменить изменение") && contains(first, "Повторить изменение"));
         CHECK(contains(first, "Ход завершён"));
         CHECK(contains(first, "Итог: победили"));
         CHECK(contains(first, "Новая партия"));

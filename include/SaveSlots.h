@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <ctime>
+#include <optional>
 #include <string>
 #include <vector>
 #include "SaveService.h"
@@ -39,4 +40,27 @@ public:
 
     // Первое свободное имя вида "save-1", "save-2": удобное значение по умолчанию.
     static std::string suggestName(const std::string& dir);
+};
+
+// История ручных изменений архива в текущем сеансе меню.
+class SaveFileHistory {
+public:
+    void save(const std::string& path, const SaveData& data);
+    bool erase(const std::string& path);
+    bool canUndo() const { return cursor_ != 0; }
+    bool canRedo() const { return cursor_ < commands_.size(); }
+    void undo();
+    void redo();
+
+private:
+    struct Command {
+        std::string path;
+        std::optional<std::string> before, after;
+        void execute() const;
+        void undo() const;
+        void redo() const { execute(); }
+    };
+    void execute(Command command);
+    std::vector<Command> commands_;
+    std::size_t cursor_ = 0;
 };

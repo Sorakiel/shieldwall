@@ -26,10 +26,10 @@ public:
         int cloneHp = 0;          // текущее здоровье копии в момент создания
     };
 
-    // Особое действие. position - место мага в own. Маг в первом ряду не колдует.
+    // Особое действие. position - место мага в own. Враг непосредственно перед магом блокирует заклинание.
     // Цель - случайный живой IClonable в радиусе (свой строй, в обе стороны от мага).
     // Копия встаёт перед магом, поэтому маг сдвигается на одно место назад.
-    CastResult cast(Army& own, std::size_t position, std::mt19937& rng) const;
+    CastResult cast(Army& own, std::size_t position, std::mt19937& rng, Army* enemy = nullptr) const;
 
 private:
     int melee_ = 0, power_ = 0, range_ = 0;

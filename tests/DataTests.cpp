@@ -131,6 +131,68 @@ void testManualPurchaseUsesSameRule() {
     CHECK(!ArmyGenerator::canAfford(1, 30, 30));
 }
 
+void testDraftCommandsAndFormationSave() {
+    ArmyBuilder builder(loadDefault(), 60);
+    std::mt19937 rng(7);
+    CHECK(builder.buy(UnitKind::Light, rng) == BuildResult::Ok);
+    const auto name = builder.units().front().name;
+    CHECK(builder.undo() && builder.units().empty() && builder.spent() == 0);
+    CHECK(builder.redo() && builder.units().front().name == name);
+    builder.setFormation(Formation::Triple);
+    CHECK(builder.replaceRoster({}) == BuildResult::Ok);
+    CHECK(builder.undo() && builder.spent() == 10);
+    CHECK(builder.undo() && builder.formation() == Formation::Column);
+    builder.setFormation(Formation::Wall);
+    CHECK(!builder.canRedo() && builder.build().formation() == Formation::Wall);
+
+    SaveData save;
+    save.costLimit = 60;
+    save.formations = {Formation::Wall, Formation::Triple};
+    save.armyA = builder.units();
+    save.armyB = builder.units();
+    std::stringstream file;
+    SaveService::write(save, file);
+    auto restored = BattleReplay::replay(SaveService::read(file, "formation"));
+    CHECK(restored.armyA->formation() == Formation::Wall);
+    CHECK(restored.armyB->formation() == Formation::Triple);
+}
+
+void testSaveFileCommands() {
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("shieldwall-history-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directory(dir);
+    const auto path = (dir / "slot.txt").string();
+    SaveData data;
+    data.costLimit = 10;
+    SaveFileHistory history;
+    history.save(path, data);
+    history.undo();
+    CHECK(!std::filesystem::exists(path));
+    history.redo();
+    data.seed = 13;
+    history.save(path, data);
+    history.undo();
+    CHECK(SaveService::loadFromFile(path).seed == 0);
+    history.redo();
+    CHECK(SaveService::loadFromFile(path).seed == 13);
+    CHECK(history.erase(path));
+    history.undo();
+    CHECK(SaveService::loadFromFile(path).seed == 13);
+    data.seed = 14;
+    history.save(path, data);
+    CHECK(!history.canRedo());
+    std::ofstream(path, std::ios::binary) << "broken";
+    CHECK(!errorOf([&] { history.undo(); }).empty());
+    CHECK(history.erase(path));
+    history.undo();
+    std::ifstream input(path);
+    std::string text;
+    input >> text;
+    CHECK(text == "broken");
+    input.close();
+    std::filesystem::remove_all(dir);
+}
+
 void testArmyBuilder() {
     std::mt19937 rng(5);
     ArmyBuilder builder(loadDefault(), 60);
@@ -345,7 +407,9 @@ int main() {
     testGeneratorStaysWithinLimit();
     testGeneratorIsDeterministic();
     testManualPurchaseUsesSameRule();
+    testSaveFileCommands();
     testArmyBuilder();
+    testDraftCommandsAndFormationSave();
     testSaveRoundTrip();
     testBrokenSave();
     testSavePhases();

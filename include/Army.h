@@ -3,9 +3,19 @@
 #include <memory>
 #include <vector>
 #include "Unit.h"
+#include "Formation.h"
 
 class Army {
 public:
+    Formation formation() const { return formation_; }
+    void setFormation(Formation value) { formation_ = value; }
+    const FormationStrategy& layout() const { return FormationStrategy::forKind(formation_); }
+    bool facesEnemy(std::size_t index, Army* enemy) const {
+        if (index >= layout().width(size())) return false;
+        if (!enemy) return true; // прямой вызов способности предполагает занятый фронт
+        return index < enemy->size() && index < enemy->layout().width(enemy->size())
+            && enemy->at(index)->isAlive();
+    }
     void add(std::unique_ptr<Unit> unit);   // в конец строя
     // Вставка на место index: тот, кто стоял там, и все за ним сдвигаются назад.
     // Для клонирования магом ("ставит копию перед собой"). index == size() - то же, что add.
@@ -21,5 +31,6 @@ public:
     int  totalCost() const;
 
 private:
+    Formation formation_ = Formation::Column;
     std::vector<std::unique_ptr<Unit>> units_;
 };
