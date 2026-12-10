@@ -23,9 +23,9 @@ public:
         std::string target;
     };
 
-    // Особое действие. Целитель в первом ряду не лечит. Цель - случайный живой раненый
+    // Особое действие. Враг непосредственно перед целителем блокирует лечение. Цель - случайный живой раненый
     // IHealable в радиусе, кроме самого целителя.
-    HealResult cast(Army& own, std::size_t position, std::mt19937& rng) const;
+    HealResult cast(Army& own, std::size_t position, std::mt19937& rng, Army* enemy = nullptr) const;
 
 private:
     int melee_ = 0, power_ = 0, range_ = 0;

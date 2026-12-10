@@ -16,18 +16,16 @@ std::vector<BuffKind> missingBuffs(const Unit& unit) {
 
 }  // namespace
 
-BuffGiver::Result BuffGiver::tryGrant(Army& army, std::size_t lightIndex, std::mt19937& rng) {
+BuffGiver::Result BuffGiver::tryGrant(Army& army, std::size_t lightIndex, std::mt19937& rng, Army* enemy) {
     Result result;
-    if (usedThisTurn_ || lightIndex >= army.size()) return result;
+    if (usedThisTurn_ || lightIndex >= army.size() || army.facesEnemy(lightIndex, enemy)) return result;
 
     Unit* giver = army.at(lightIndex);
     if (!giver->isAlive() || giver->kind() != UnitKind::Light) return result;
 
-    std::vector<std::size_t> heavies;
-    if (lightIndex > 0) heavies.push_back(lightIndex - 1);
-    if (lightIndex + 1 < army.size()) heavies.push_back(lightIndex + 1);
     std::vector<std::size_t> neighbours;
-    for (std::size_t i : heavies) {
+    for (std::size_t i = 0; i < army.size(); ++i) {
+        if (army.layout().distance(lightIndex, i, army.size()) != 1) continue;
         Unit* unit = army.at(i);
         // Тяжёлый, у которого уже есть все бонусы, получателем не считается
         if (unit->isAlive() && unit->kind() == UnitKind::Heavy && !missingBuffs(*unit).empty()) {

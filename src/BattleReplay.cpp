@@ -16,6 +16,8 @@ BattleSession BattleReplay::replay(const SaveData& data) {
     BattleSession session;
     session.armyA = build(data.armyA);
     session.armyB = build(data.armyB);
+    session.armyA->setFormation(data.formations[0]);
+    session.armyB->setFormation(data.formations[1]);
     session.engine = std::make_unique<BattleEngine>(*session.armyA, *session.armyB, data.seed);
 
     for (int t = 0; t < data.turn; ++t) {

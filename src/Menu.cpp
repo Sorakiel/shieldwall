@@ -102,8 +102,7 @@ BuildResult recruitFromAcademy(ArmyBuilder& draft, const MilitaryAcademy& academ
     auto added = SaveService::snapshot(recruited);
     records.push_back(std::move(added.front()));
     // Keep the existing serializable draft and all saved unit characteristics.
-    draft = ArmyBuilder::restore(draft.catalog(), draft.limit(), std::move(records));
-    return BuildResult::Ok;
+    return draft.replaceRoster(std::move(records));
 }
 
 const char* buildError(BuildResult result) {
@@ -162,6 +161,7 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
     const auto parent = std::filesystem::path(autosavePath_).parent_path();
     const std::string saveDir = parent.empty() ? "." : parent.string();
 
+    SaveFileHistory archiveHistory;
     auto store = [&](const std::string& path, SavePhase phase, int turn) {
         SaveData snapshot = data;
         snapshot.phase = phase;
@@ -205,7 +205,10 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                     if (!choice || *choice == 0)
                         return;
                 }
-                store(path.string(), phase, turn);
+                auto snapshot = data;
+                snapshot.phase = phase;
+                snapshot.turn = turn;
+                archiveHistory.save(path.string(), snapshot);
                 ui_.message("Сохранено: " + name + " (ход " + std::to_string(turn) + ").");
                 return;
             } catch (const DataError& error) {
@@ -222,15 +225,16 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
         while (true) {
             // Refresh after deletion and keep the last page within the new list.
             const auto saves = SaveSlots::list(saveDir);
-            if (saves.empty()) {
+            if (saves.empty() && !archiveHistory.canUndo() && !archiveHistory.canRedo()) {
                 pendingMessages.push_back("Сохранений нет.");
                 return std::nullopt;
             }
-            page = std::min(page, (saves.size() - 1) / savesPerPage);
+            page = saves.empty() ? 0 : std::min(page, (saves.size() - 1) / savesPerPage);
             const auto nextPage = static_cast<std::uint32_t>(saves.size() + 1);
             const auto previousPage = nextPage + 1;
             const auto toggleDelete = nextPage + 2;
-            ui_.message(std::string(deleting ? "Выберите сохранение для удаления — " : "Сохранения — ") +
+            if (saves.empty()) ui_.message("Сохранений нет.");
+            else ui_.message(std::string(deleting ? "Выберите сохранение для удаления — " : "Сохранения — ") +
                         "страница " + std::to_string(page + 1) + " из " +
                         std::to_string((saves.size() + savesPerPage - 1) / savesPerPage) + ".");
             std::vector<MenuChoice> choices;
@@ -246,7 +250,15 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
             choices.push_back({nextPage, "Следующая страница", end < saves.size()});
             choices.push_back({toggleDelete, deleting ? "К списку сохранений" : "Удаление сохранений"});
             choices.push_back({0, "Назад", true, true});
+            const auto undo = toggleDelete + 1, redo = undo + 1;
+            if (archiveHistory.canUndo()) choices.push_back({undo, "Отменить изменение архива"});
+            if (archiveHistory.canRedo()) choices.push_back({redo, "Повторить изменение архива"});
             const auto action = ui_.choose(choices);
+            if (action && (*action == undo || *action == redo)) {
+                if (*action == undo) archiveHistory.undo();
+                else archiveHistory.redo();
+                continue;
+            }
             if (!action || *action == 0)
                 return std::nullopt;
             if (*action == toggleDelete) {
@@ -266,7 +278,7 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                         return selected.path;
                     continue;
                 }
-                ui_.message("Удалить сохранение «" + selected.name + "»? Это действие нельзя отменить.");
+                ui_.message("Удалить сохранение «" + selected.name + "»?");
                 if (selected.name == SaveSlots::AutosaveName) {
                     ui_.message("Автосохранение появится снова при следующем сохранении прогресса.");
                 }
@@ -278,15 +290,14 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                 if (file.extension() != ".txt" || !std::filesystem::equivalent(file.parent_path(), saveDir)) {
                     throw DataError("Файл находится вне папки сохранений");
                 }
-                std::error_code error;
-                const bool removed = std::filesystem::remove(file, error);
-                ui_.message(error     ? "Не удалось удалить сохранение: " + error.message()
-                            : removed ? "Сохранение удалено."
+                const bool removed = archiveHistory.erase(file.string());
+                ui_.message(removed ? "Сохранение удалено."
                                       : "Сохранение уже отсутствует.");
             }
         }
     };
     auto saveRecruitment = [&] {
+        data.formations = {builders[0]->formation(), builders[1]->formation()};
         data.armyA = builders[0]->units();
         data.armyB = builders[1]->units();
         checkpoint(SavePhase::Recruitment, 0);
@@ -316,8 +327,7 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
     auto generateDraft = [&] {
         const auto factory = makeArmyFactory(generatedAlgorithm, catalog_);
         Army generated = factory->createArmy(data.costLimit, armyRng);
-        builders[recruitTeam] = std::make_unique<ArmyBuilder>(
-            ArmyBuilder::restore(catalog_, data.costLimit, SaveService::snapshot(generated)));
+        builders[recruitTeam]->replaceRoster(SaveService::snapshot(generated));
         saveRecruitment();
     };
     auto enterReady = [&] {
@@ -325,6 +335,7 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
         session.armyA = std::make_unique<Army>(builders[0]->build());
         session.armyB = std::make_unique<Army>(builders[1]->build());
         session.engine = std::make_unique<BattleEngine>(*session.armyA, *session.armyB, data.seed);
+        data.formations = {builders[0]->formation(), builders[1]->formation()};
         data.armyA = builders[0]->units();
         data.armyB = builders[1]->units();
         checkpoint(SavePhase::Battle, 0);
@@ -412,7 +423,8 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                                              ? builder->units()
                                              : std::vector<UnitRecord>{};
                     builder = std::make_unique<ArmyBuilder>(
-                        ArmyBuilder::restore(catalog_, static_cast<int>(setupBudget), records));
+                        ArmyBuilder::restore(catalog_, static_cast<int>(setupBudget), records,
+                                             builder ? builder->formation() : Formation::Column));
                 }
             }
             data.costLimit = static_cast<int>(setupBudget);
@@ -470,6 +482,8 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
             choices.push_back({30, "Армия готова", hasUnits});
             choices.push_back({uiAction::Back, "Назад", true, true});
             choices.push_back({0, "В главное меню"});
+            choices.push_back({22, "Отменить изменение", builders[team]->canUndo()});
+            choices.push_back({23, "Повторить изменение", builders[team]->canRedo()});
             const auto choice = ui_.choose(choices);
             if (!choice)
                 return;
@@ -490,8 +504,14 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                 }
                 break;
             }
+            if (*choice == 22 || *choice == 23) {
+                if (*choice == 22) builders[team]->undo();
+                else builders[team]->redo();
+                saveRecruitment();
+                break;
+            }
             if (*choice == uiAction::ClearArmy) {
-                builders[team] = std::make_unique<ArmyBuilder>(catalog_, data.costLimit);
+                builders[team]->replaceRoster({});
                 saveRecruitment();
                 break;
             }
@@ -602,9 +622,9 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                 if (loaded.phase == SavePhase::Recruitment) {
                     Builders restored;
                     restored[0] = std::make_unique<ArmyBuilder>(
-                        ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyA));
+                        ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyA, loaded.formations[0]));
                     restored[1] = std::make_unique<ArmyBuilder>(
-                        ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyB));
+                        ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyB, loaded.formations[1]));
                     ui_.clearDisplay();
                     ui_.setStage(ViewStage::Setup);
                     clearSession(session);

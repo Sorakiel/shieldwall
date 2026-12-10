@@ -8,16 +8,13 @@ std::unique_ptr<Unit> Healer::clone() const {
     return std::make_unique<Healer>(*this);
 }
 
-Healer::HealResult Healer::cast(Army& own, std::size_t position, std::mt19937& rng) const {
+Healer::HealResult Healer::cast(Army& own, std::size_t position, std::mt19937& rng, Army* enemy) const {
     HealResult result;
-    if (position == 0 || position >= own.size()) return result;   // первый ряд не лечит
-
-    const std::size_t from = position > static_cast<std::size_t>(range_) ? position - range_ : 0;
-    const std::size_t to = std::min(own.size() - 1, position + static_cast<std::size_t>(range_));
+    if (position >= own.size() || own.facesEnemy(position, enemy)) return result;   // первый ряд не лечит
 
     std::vector<std::size_t> candidates;
-    for (std::size_t i = from; i <= to; ++i) {
-        if (i == position) continue;
+    for (std::size_t i = 0; i < own.size(); ++i) {
+        if (i == position || own.layout().distance(i, position, own.size()) > static_cast<std::size_t>(range_)) continue;
         Unit* unit = own.at(i);
         if (unit->isAlive() && unit->hp() < unit->maxHp() &&
             dynamic_cast<IHealable*>(unit) != nullptr) {
