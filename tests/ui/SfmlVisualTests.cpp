@@ -248,7 +248,59 @@ int main(int argc, char** argv) {
         add("«Брон [конь] [щит] [шлем] [копьё]» наносит удар по «Мирн» — урон: 7, здоровье цели: 13.", 0);
         add("«Тиль» восстанавливает здоровье «Брон» — восстановлено здоровья: 8.", 1);
         render("08-battle", s);
+        if (!getButton(ToggleHitLog).enabled || !getButton(ToggleDeathAlert).enabled ||
+            getButton(UndoSetting).enabled || getButton(RedoSetting).enabled)
+            throw std::runtime_error("Observer settings missing at a turn boundary");
+        const auto fieldColor = target.getTexture().copyToImage().getPixel({52, 155});
+        State alert = s;
+        alert.waiting = false;
+        alert.playing = alert.automatic = alert.hitLog = alert.deathAlert = true;
+        alert.canUndoSetting = true;
+        alert.deathFlash = 1.f;
+        render("57-observers-during-autobattle", alert);
+        if (!getButton(ToggleHitLog).enabled || !getButton(ToggleDeathAlert).enabled ||
+            !getButton(UndoSetting).enabled || target.getTexture().copyToImage().getPixel({52, 155}) == fieldColor)
+            throw std::runtime_error("Death flash or observer controls missing during playback");
         const auto battleState = s;
+        State grid = battleState;
+        grid.battle.armies[0].formation = Formation::Triple;
+        grid.battle.armies[1].formation = Formation::Wall;
+        render("53-triple-versus-wall", grid);
+        const auto first = scene.slotCenter({0, 0}, grid);
+        const auto third = scene.slotCenter({0, 2}, grid);
+        const auto fourth = scene.slotCenter({0, 3}, grid);
+        if (third.x != first.x || third.y <= first.y || fourth.x >= first.x || fourth.y != first.y)
+            throw std::runtime_error("Triple formation must fill the front rank before the second");
+        grid.offsets[1] = 2;
+        if (scene.slotCenter({1, 2}, grid).y != first.y || scene.slotCenter({1, 4}, grid).y != third.y)
+            throw std::runtime_error("Wall scroll must move along the front");
+        grid.battle.armies[0].units[0].hp = 0;
+        grid.effect = presentation::Playback::cleanup(grid.battle);
+        if (scene.slotCenter({0, 2}, grid) != fourth)
+            throw std::runtime_error("Survivor should start at its old rank and lane");
+        grid.effect->advance(presentation::duration(EventType::Promote));
+        if (scene.slotCenter({0, 2}, grid) != third)
+            throw std::runtime_error("Survivors should fill gaps in the front rank");
+        grid.effect = presentation::Step{};
+        grid.effect->event = {EventType::Clone, 17, 0};
+        grid.effect->actor = {0, 2};
+        grid.effect->elapsed = presentation::duration(EventType::Clone) * .5f;
+        if (scene.slotCenter({0, 2}, grid) != fourth)
+            throw std::runtime_error("Cloning at the edge of a rank must open the correct cell");
+        State selected = methods;
+        selected.sessionUndo = true;
+        selected.sessionRedo = true;
+        selected.recruitment.armies[0].formation = Formation::Triple;
+        selected.battle.armies = selected.recruitment.armies;
+        selected.choices.push_back({22, "Отменить правку"});
+        selected.choices.push_back({23, "Повторить правку", false});
+        for (const auto& option : formationui::Options)
+            selected.choices.push_back({option.action, option.name, option.kind != Formation::Triple});
+        render("54-formation-choice", selected);
+        if (!getButton(50).enabled || getButton(51).enabled || !getButton(52).enabled)
+            throw std::runtime_error("Formation selector does not match the active team's choice");
+        if (!getButton(22).enabled || getButton(23).enabled || !getButton(0).enabled)
+            throw std::runtime_error("Recruitment history must remain accessible alongside navigation");
         State fortBattle = s;
         fortBattle.battle.armies[0].units = {fort, s.battle.armies[0].units[1]};
         fortBattle.battle.armies[1].units = {fort, s.battle.armies[1].units[0]};

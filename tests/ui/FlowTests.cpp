@@ -58,6 +58,11 @@ public:
     PlaybackHandler handler;
     std::function<void(const BattleEvent&)> onEvent;
     std::function<void()> onFinish;
+    std::function<TurnAction(BattleMode)> onWait;
+    std::vector<std::pair<bool, bool>> turnHistory;
+    std::vector<int> rewinds;
+    void setTurnHistory(bool undo, bool redo) override { turnHistory.emplace_back(undo, redo); }
+    void rewindBattle(int turn) override { rewinds.push_back(turn); }
     void setPlaybackHandler(PlaybackHandler h) override {
         handler = std::move(h);
     }
@@ -131,8 +136,8 @@ public:
         }
         return true;
     }
-    TurnAction waitForTurn(BattleMode) override {
-        return TurnAction::Next;
+    TurnAction waitForTurn(BattleMode mode) override {
+        return onWait ? onWait(mode) : TurnAction::Next;
     }
     void finishBattleEvents() override { if (onFinish) onFinish(); }
     void battleEvent(const BattleEvent& e, const std::string& text) override {
@@ -241,6 +246,24 @@ void testUnifiedRecruitment(const UnitCatalog& catalog) {
             CHECK(choices.size() == 3 && choices[1].value == uiAction::Back && choices[2].value == 0);
         }
     CHECK(ready == 2);
+}
+void testTeamFormations(const UnitCatalog& catalog) {
+    Fixture file;
+    FlowView view;
+    view.numbers = {120, 0};
+    view.actions = {1, 2, 1, 51, 22, 23, 3, 30, 2, 52, 1, 30, 0, 0};
+    ConsoleUI ui(view);
+    Menu(ui, catalog, file.autosave()).run();
+    CHECK(view.actions.empty() && view.frames.size() == 9);
+    if (view.frames.size() != 9) return;
+    CHECK(view.frames[1].armies[0].formation == Formation::Triple);
+    CHECK(view.frames[2].armies[0].formation == Formation::Column);
+    CHECK(view.frames[3].armies[0].formation == Formation::Triple);
+    CHECK(view.frames[5].activeTeam == 1 && view.frames[5].armies[1].formation == Formation::Column);
+    CHECK(view.frames[7].screen == RecruitmentScreen::Academy &&
+          view.frames[7].armies[1].formation == Formation::Wall);
+    auto session = BattleReplay::replay(SaveService::loadFromFile(file.autosave()));
+    CHECK(session.armyA->formation() == Formation::Triple && session.armyB->formation() == Formation::Wall);
 }
 void testDropTargets(const UnitCatalog& catalog) {
     const std::vector<ArmyCardSlot> slots = {{0, 119.5f}, {1, 270.5f}, {2, 421.5f}, {3, 572.5f}, {4, 723.5f}};
@@ -377,6 +400,61 @@ void testFormationPlaybackKeepsCheckpoint() {
     CHECK(!result.finished && result.turn == 0 && result.mode == BattleMode::Manual && !view.handler);
 }
 
+void testBattleCommands(const UnitCatalog& catalog) {
+    Fixture file;
+    SaveData game;
+    game.phase = SavePhase::Battle;
+    game.seed = 95;
+    game.costLimit = 30;
+    game.armyA = {{{UnitKind::Light, 3, 1, 0, 0, 0, 10}, "Синий"}};
+    game.armyB = {{{UnitKind::Light, 3, 1, 0, 0, 0, 10}, "Красный"}};
+    SaveService::saveToFile(game, file.autosave());
+    FlowView view;
+    view.actions = {2, 1, 2, uiAction::UndoTurn, 0, 0};
+    std::deque<TurnAction> commands{TurnAction::Automatic, TurnAction::Undo, TurnAction::Redo, TurnAction::Manual,
+        TurnAction::Next, TurnAction::Undo, TurnAction::Redo, TurnAction::Undo, TurnAction::Next, TurnAction::Next,
+        TurnAction::Next, TurnAction::Redo};
+    std::vector<std::string> presentations;
+    std::size_t start = 0;
+    view.onFinish = [&] {
+        std::string log;
+        for (auto i = start; i < view.messages.size(); ++i)
+            if (view.messages[i].rfind("[Ход ", 0) == 0) log += view.messages[i] + "\n";
+        presentations.push_back(std::move(log));
+        start = view.messages.size();
+    };
+    int step = 0;
+    view.onWait = [&](BattleMode mode) {
+        CHECK(!commands.empty());
+        if (commands.empty()) return TurnAction::Exit;
+        const auto action = commands.front();
+        commands.pop_front();
+        const auto [undo, redo] = view.turnHistory.back();
+        if (action == TurnAction::Undo) CHECK(undo);
+        if (action == TurnAction::Redo) CHECK(redo);
+        if (step == 0 || step == 2 || step == 6 || step == 11) CHECK(mode == BattleMode::Manual);
+        if (step == 1 || step == 3) CHECK(mode == BattleMode::Automatic);
+        if (step == 9) CHECK(!redo); // A fresh turn after undo discarded the old redo.
+        if (step == 11) {
+            const auto rollback = SaveService::loadFromFile(file.autosave());
+            CHECK(rollback.turn == 2 && rollback.phase == SavePhase::Battle);
+        }
+        ++step;
+        return action;
+    };
+    ConsoleUI ui(view);
+    Menu(ui, catalog, file.autosave()).run();
+    CHECK(view.actions.empty() && commands.empty());
+    CHECK((view.rewinds == std::vector<int>{0, 0, 2}));
+    CHECK(presentations.size() == 6);
+    if (presentations.size() == 6) {
+        CHECK(!presentations[0].empty() && presentations[0] == presentations[1] && presentations[0] == presentations[2]);
+        CHECK(presentations[4] == presentations[5]);
+    }
+    const auto result = SaveService::loadFromFile(file.autosave());
+    CHECK(result.turn == 3 && result.phase == SavePhase::Result);
+}
+
 void testRussianCounts() {
     for (const auto n : {0u, 5u, 11u, 12u, 14u, 25u, 111u})
         CHECK(unitCount(n) == std::to_string(n) + " бойцов");
@@ -392,6 +470,7 @@ int main() {
         const auto catalog = UnitCatalog::loadFromFile("data/units.txt");
         testSetupBack(catalog);
         testUnifiedRecruitment(catalog);
+        testTeamFormations(catalog);
         testDropTargets(catalog);
         testHandoffBack(catalog);
         testTypedEdits(catalog);
@@ -399,6 +478,7 @@ int main() {
         testPlaybackSaves(catalog, true);
         testRussianCounts();
         testFormationPlaybackKeepsCheckpoint();
+        testBattleCommands(catalog);
     } catch (const std::exception& e) {
         std::cerr << "Flow test exception: " << e.what() << '\n';
         return 1;
