@@ -1,7 +1,8 @@
 #include "BattleReplay.h"
 #include "UnitFactory.h"
 
-BattleSession BattleReplay::replay(const SaveData& data) {
+BattleSession BattleReplay::replay(const SaveData& data,
+    const std::vector<std::shared_ptr<DamageObserver>>& observers) {
     if (data.phase == SavePhase::Recruitment) {
         throw DataError("в фазе закупки боя ещё нет, восстанавливать нечего");
     }
@@ -26,7 +27,9 @@ BattleSession BattleReplay::replay(const SaveData& data) {
                             ", а в файле записан ход " + std::to_string(data.turn));
         }
         session.engine->nextTurn();
+        session.engine->clearHistory();
     }
+    for (const auto& observer : observers) session.engine->subscribeDamage(observer);
     session.turn = data.turn;
     return session;
 }

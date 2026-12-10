@@ -19,5 +19,8 @@ public:
     // data.turn ходов. Результат совпадает с тем боем, что сохраняли, только если
     // вся случайность боя идёт через единственный mt19937 внутри движка.
     // DataError, если бой в этом месте уже закончился раньше, чем записано в файле.
-    static BattleSession replay(const SaveData& data);
+    // Attach subscribers to the reconstructed armies, without historical
+    // notifications. Undo starts at the loaded checkpoint.
+    static BattleSession replay(const SaveData& data,
+        const std::vector<std::shared_ptr<DamageObserver>>& observers = {});
 };

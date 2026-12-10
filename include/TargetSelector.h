@@ -18,4 +18,7 @@ public:
 class RandomInReach : public TargetSelector {
 public:
     int pick(Army& enemy, std::size_t maxPositions, std::mt19937& rng) const override;
+    // Formation-aware distance, including lateral offset between opponent cells.
+    int pickFrom(const Army& shooter, std::size_t position, Army& enemy,
+                 std::size_t range, std::mt19937& rng) const;
 };
