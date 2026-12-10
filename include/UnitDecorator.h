@@ -21,7 +21,7 @@ public:
     int  maxHp() const override { return inner_->maxHp(); }
     int  defense() const override { return inner_->defense() + defenseBonus(); }
     int  cost() const override { return inner_->cost(); }
-    void takeDamage(int dmg) override { inner_->takeDamage(dmg); }
+
     int  heal(int amount) override;
 
     virtual BuffKind buff() const = 0;
@@ -35,6 +35,8 @@ protected:
     virtual std::unique_ptr<Unit> rewrap(std::unique_ptr<Unit> inner) const = 0;
 
 private:
+    DamageObservers& damageObservers() override { return inner_->damageObservers(); }
+    void applyDamage(int dmg) override { inner_->applyDamage(dmg); }
     std::unique_ptr<Unit> inner_;
     std::string displayName_;
 };

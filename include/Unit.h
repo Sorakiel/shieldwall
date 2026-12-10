@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string>
 #include "Abilities.h"
+#include "DamageObserver.h"
 
 enum class UnitKind { Light, Heavy, Archer, Mage, Healer, GulyayGorod };
 
@@ -20,7 +21,19 @@ public:
     virtual int  defense() const { return defense_; }
     virtual int  cost()    const { return cost_; }
     virtual bool isAlive() const { return hp() > 0; }
-    virtual void takeDamage(int dmg) { hp_ -= dmg; }
+    void subscribe(const std::shared_ptr<DamageObserver>& observer) { damageObservers().subscribe(observer); }
+    void unsubscribe(const std::shared_ptr<DamageObserver>& observer) { damageObservers().unsubscribe(observer); }
+    void takeDamage(int dmg) {
+        const int before = std::max(0, hp());
+        applyDamage(dmg);
+        damageObservers().notify({*this, dmg, before, std::max(0, hp())});
+    }
+
+private:
+    friend class UnitDecorator; // делегирует удар без повторного уведомления
+    DamageObservers observers_;
+    virtual DamageObservers& damageObservers() { return observers_; }
+    virtual void applyDamage(int dmg) { hp_ -= dmg; }
 
 protected:
     Unit(std::string name, int maxHp, int defense, int cost)
