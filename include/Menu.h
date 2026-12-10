@@ -12,7 +12,6 @@ public:
     void run(const std::vector<std::string>& initialMessages = {});
 
 private:
-    enum class State { Welcome, Setup, Recruitment, Ready, Load, Battle, Result, Exit };
     UserInterface& ui_;
     const UnitCatalog& catalog_;
     std::string autosavePath_;

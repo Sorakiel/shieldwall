@@ -105,6 +105,7 @@ void printTable(ConsoleView& view, const Table& rows, const std::vector<std::siz
 
 Table armyRows(const ArmySnapshot& army, bool recruitment) {
     Table rows;
+    const formationui::Grid grid{army.formation, army.units.size()};
     for (std::size_t index = 0; index < army.units.size(); ++index) {
         const auto& unit = army.units[index];
         rows.push_back({std::to_string(index + 1) + ". " + unitKindName(unit.kind) + " «" + unit.name + "»",
@@ -112,6 +113,10 @@ Table armyRows(const ArmySnapshot& army, bool recruitment) {
                 (recruitment && !unitui::fortified(unit.kind) ? std::to_string(unit.maxHp) :
                  std::to_string(unit.hp) + "/" + std::to_string(unit.maxHp)),
             "Стоимость " + std::to_string(unit.cost)});
+        if (army.formation != Formation::Column) {
+            rows.back().push_back("Ряд " + std::to_string(grid.rank(index) + 1));
+            rows.back().push_back("Место " + std::to_string(grid.lane(index) + 1));
+        }
     }
     return rows;
 }
@@ -171,6 +176,17 @@ bool ConsoleView::colorsEnabled() const {
     return colorOutput(out_);
 }
 
+void ConsoleView::navigationHint() {
+    if (sessionUndo_ || sessionRedo_)
+        message(std::string(sessionUndo_ ? "/undo — отменить переход" : "") +
+                (sessionUndo_ && sessionRedo_ ? "   " : "") +
+                (sessionRedo_ ? "/redo — повторить переход" : ""));
+}
+void ConsoleView::checkNavigation(const std::string& line) const {
+    if ((line == "/undo" && sessionUndo_) || (line == "/redo" && sessionRedo_))
+        throw ViewSessionHistory{line == "/redo"};
+}
+
 bool ConsoleView::beginTeamColor(int team) {
     if (!colorsEnabled() || (team != 0 && team != 1)) return false;
     out_ << (team == 0 ? "\033[94m" : "\033[91m");
@@ -178,6 +194,12 @@ bool ConsoleView::beginTeamColor(int team) {
 }
 
 void ConsoleView::battleMessage(int turn, int team, const std::string& text) {
+    journal_.push_back({turn, team, text});
+    printEntry(journal_.back());
+}
+
+void ConsoleView::printEntry(const JournalEntry& entry) {
+    const auto& [turn, team, text] = entry;
     if (logTurn_ != turn) {
         separateBlock();
         message("Ход " + std::to_string(turn));
@@ -191,10 +213,26 @@ void ConsoleView::battleMessage(int turn, int team, const std::string& text) {
     if (color) out_ << "\033[0m";
 }
 
+void ConsoleView::signalDeath() {
+    out_ << '\a' << std::flush;
+}
+
 void ConsoleView::clearDisplay() {
     out_ << "\033[2J\033[H\033[3J" << std::flush;
     lastLineBlank_ = true;
     logTurn_ = -1;
+    journal_.clear();
+}
+
+void ConsoleView::rewindBattle(int turn) {
+    auto kept = std::move(journal_);
+    clearDisplay();
+    kept.erase(std::remove_if(kept.begin(), kept.end(), [turn](const auto& entry) {
+        return entry.turn > turn;
+    }), kept.end());
+    journal_ = std::move(kept);
+    for (const auto& entry : journal_) printEntry(entry);
+    message("Завершено ходов: " + std::to_string(turn) + ".");
 }
 
 std::optional<std::uint32_t> ConsoleView::readNumberCancelable(const std::string& prompt,
@@ -202,11 +240,13 @@ std::optional<std::uint32_t> ConsoleView::readNumberCancelable(const std::string
     separateBlock();
     message(cancel == NumberCancel::Dialog ? "0 — Отмена" : cancel == NumberCancel::Previous ?
         "/back — Назад; /menu — В главное меню" : "/menu — В главное меню");
+    if (cancel != NumberCancel::Dialog) navigationHint();
     std::string line;
     while (true) {
         out_ << prompt << std::flush;
         lastLineBlank_ = false;
         if (!std::getline(in_, line)) return std::nullopt;
+        if (cancel != NumberCancel::Dialog) checkNavigation(line);
         if (cancel != NumberCancel::Dialog && line == "/menu") return std::nullopt;
         if (cancel == NumberCancel::Previous && line == "/back") throw ViewBack{};
         if (cancel == NumberCancel::Dialog && parseNumber(line, 0, 0)) return std::nullopt;
@@ -225,6 +265,7 @@ std::optional<std::uint32_t> ConsoleView::readNumber(const std::string& prompt,
             message("Ввод завершён.");
             return std::nullopt;
         }
+        checkNavigation(line);
         if (const auto value = parseNumber(line, min, max)) return value;
         out_ << "Введите целое число от " << min << " до " << max << ".\n";
     }
@@ -260,6 +301,7 @@ std::optional<std::uint32_t> ConsoleView::choose(const std::vector<MenuChoice>& 
         }
     }
     if (zero) message("0 — " + zero->label + (zero->enabled ? "" : " (недоступно)"));
+    navigationHint();
     while (const auto value = readNumber("> ", zero ? 0u : 1u,
                                         static_cast<std::uint32_t>(numbered.size()))) {
         const MenuChoice* choice = *value == 0 ? zero : numbered[*value - 1];
@@ -291,7 +333,8 @@ void ConsoleView::showArmies(const BattleSnapshot& snapshot) {
         separateBlock();
         const bool color = beginTeamColor(static_cast<int>(i));
         message(army.name + " — бойцов: " + std::to_string(army.units.size()) +
-                ", стоимость: " + moneyCount(static_cast<std::size_t>(army.totalCost)));
+                ", стоимость: " + moneyCount(static_cast<std::size_t>(army.totalCost)) +
+                " · " + formationui::name(army.formation));
         separateBlock();
         if (tables[i].empty()) message("В армии пока нет бойцов.");
         else printTable(*this, tables[i], widths);
@@ -303,34 +346,62 @@ void ConsoleView::showArmies(const BattleSnapshot& snapshot) {
 TurnAction ConsoleView::waitForTurn(BattleMode mode) {
     // Автобой в перенаправленном вводе не съедает команды следующего меню.
     if (mode == BattleMode::Automatic && !interactiveInput(in_)) return TurnAction::Next;
-    if (mode == BattleMode::Automatic) {
-        separateBlock();
-        message("Автобой: s + Enter — сохранить; m + Enter — перейти к запуску ходов вручную; 0 + Enter — в главное меню.");
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(550);
-        while (!inputReady()) {
-            if (std::chrono::steady_clock::now() >= deadline) return TurnAction::Next;
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-    }
     while (true) {
         separateBlock();
-        message("Enter — следующий ход; a + Enter — включить автобой; s + Enter — сохранить; 0 + Enter — в главное меню.");
+        message(std::string("L — журнал ударов (") + (settings_.value.hitLog ? "вкл." : "выкл.") +
+                "), F — звук при гибели (" + (settings_.value.deathAlert ? "вкл." : "выкл.") +
+                "). [ — отменить настройку, ] — повторить.");
+        if (undoTurn_) message("U — отменить последнее действие боя.");
+        if (redoTurn_) message("R — повторить отменённое действие боя.");
+        if (sessionUndo_) message("/undo — отменить переход.");
+        if (sessionRedo_) message("/redo — повторить переход.");
+        if (mode == BattleMode::Automatic) {
+            message("Автобой: s + Enter — сохранить; m + Enter — перейти к запуску ходов вручную; 0 + Enter — в главное меню.");
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(550);
+            while (!inputReady()) {
+                if (std::chrono::steady_clock::now() >= deadline) return TurnAction::Next;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        } else {
+            message("Enter — следующий ход; a + Enter — включить автобой; s + Enter — сохранить; 0 + Enter — в главное меню.");
+        }
         std::string command;
         if (!std::getline(in_, command) || command == "0") return TurnAction::Exit;
         if (command.empty()) return TurnAction::Next;
         if (command == "a" || command == "A") return TurnAction::Automatic;
         if (command == "m" || command == "M") return TurnAction::Manual;
         if (command == "s" || command == "S") return TurnAction::Save;
+        if ((command == "u" || command == "U") && undoTurn_) return TurnAction::Undo;
+        if ((command == "r" || command == "R") && redoTurn_) return TurnAction::Redo;
+        if (command == "/undo" && sessionUndo_) return TurnAction::UndoSession;
+        if (command == "/redo" && sessionRedo_) return TurnAction::RedoSession;
+        if (command == "l" || command == "L" || command == "f" || command == "F") {
+            auto next = settings_.value;
+            if (command == "l" || command == "L") next.hitLog = !next.hitLog;
+            else next.deathAlert = !next.deathAlert;
+            settings_.execute(next);
+            continue;
+        }
+        if (command == "[") {
+            if (!settings_.undo()) message("Нет настроек для отмены.");
+            continue;
+        }
+        if (command == "]") {
+            if (!settings_.redo()) message("Нет настроек для повтора.");
+            continue;
+        }
         message("Неизвестная команда.");
     }
 }
 
 bool ConsoleView::handoff(int team) {
     clearDisplay();
+    navigationHint();
     message("Передайте управление игроку " + std::to_string(team + 1) +
             ". Другой игрок не должен видеть набор армии. Нажмите Enter, чтобы продолжить; /back — назад.");
     std::string line;
     while (std::getline(in_, line)) {
+        checkNavigation(line);
         if (line=="/back") throw ViewBack{};
         if (line.empty()) {
             clearDisplay();
@@ -344,6 +415,7 @@ bool ConsoleView::handoff(int team) {
 void ConsoleView::showRecruitment(const RecruitmentSnapshot& snapshot) {
     separateBlock();
     message("Набор армии: " + snapshot.armies[snapshot.activeTeam].name +
+            " | " + formationui::name(snapshot.armies[snapshot.activeTeam].formation) +
             " | бюджет " + std::to_string(snapshot.limit) +
             " | потрачено " + std::to_string(snapshot.spent) +
             " | осталось " + std::to_string(snapshot.remaining));
