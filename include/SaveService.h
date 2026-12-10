@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <map>
 #include <cstdint>
 #include <istream>
 #include <ostream>
@@ -23,6 +24,12 @@ struct SaveData {
     int turn = 0;             // сколько ходов уже сыграно, в Recruitment всегда 0
     std::vector<UnitRecord> armyA;
     std::vector<UnitRecord> armyB;
+    void setStartingFormation(Formation formation) {
+        formations.fill(formation);
+        reformations.clear();
+    }
+    // Смена общего строя после указанного числа завершённых ходов.
+    std::map<int, Formation> reformations;
     std::array<Formation, 2> formations{Formation::Column, Formation::Column};
 };
 
@@ -39,5 +46,5 @@ public:
     static SaveData read(std::istream& in, const std::string& source);
     static SaveData loadFromFile(const std::string& path);
 
-    static constexpr int SupportedVersion = 3;
+    static constexpr int SupportedVersion = 4;
 };

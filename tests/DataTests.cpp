@@ -157,6 +157,36 @@ void testDraftCommandsAndFormationSave() {
     CHECK(restored.armyB->formation() == Formation::Triple);
 }
 
+void testSharedFormationCommand() {
+    SaveData data;
+    data.costLimit = 30;
+    data.seed = 9;
+    data.armyA = {{{UnitKind::Light, 20, 1, 0, 0, 0, 10}, "А"}};
+    data.armyB = data.armyA;
+    data.setStartingFormation(Formation::Triple);
+    data.turn = 1;
+    auto session = BattleReplay::replay(data);
+    auto both = [](BattleSession& game, Formation kind) {
+        return game.armyA->formation() == kind && game.armyB->formation() == kind;
+    };
+    CHECK(both(session, Formation::Triple));
+    SharedFormationCommand wall(session, data, Formation::Wall);
+    wall.execute(session, data);
+    SharedFormationCommand column(session, data, Formation::Column);
+    column.execute(session, data);
+    column.undo(session, data);
+    CHECK(both(session, Formation::Wall));
+    std::stringstream file;
+    SaveService::write(data, file);
+    auto loaded = BattleReplay::replay(SaveService::read(file, "shared"));
+    CHECK(both(loaded, Formation::Wall) && loaded.turn == 1);
+    CHECK(loaded.armyA->front()->hp() == session.armyA->front()->hp());
+    wall.undo(session, data);
+    CHECK(both(session, Formation::Triple) && data.reformations.empty());
+    wall.redo(session, data);
+    CHECK(both(session, Formation::Wall) && data.reformations.at(1) == Formation::Wall);
+}
+
 void testSaveFileCommands() {
     const auto dir = std::filesystem::temp_directory_path() /
         ("shieldwall-history-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -407,6 +437,7 @@ int main() {
     testGeneratorStaysWithinLimit();
     testGeneratorIsDeterministic();
     testManualPurchaseUsesSameRule();
+    testSharedFormationCommand();
     testSaveFileCommands();
     testArmyBuilder();
     testDraftCommandsAndFormationSave();
