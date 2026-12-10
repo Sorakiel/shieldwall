@@ -43,6 +43,19 @@ bool contains(const std::string& s, const std::string& p) {
 bool methodScreen(const State& s) {
     return s.recruitment.screen == RecruitmentScreen::Methods;
 }
+bool gridBattle(const State& s) {
+    return s.battle.armies[0].formation != Formation::Column ||
+           s.battle.armies[1].formation != Formation::Column;
+}
+sf::Vector2f cellCenter(const State& s, int team, std::size_t index) {
+    const auto& army = s.battle.armies[team];
+    const formationui::Grid grid{army.formation, army.units.size()};
+    const auto offset = displayedOffset(s, team);
+    const float depth = static_cast<float>(grid.rank(index)) - (grid.kind == Formation::Wall ? 0.f : offset);
+    const float lane = static_cast<float>(grid.lane(index)) - (grid.kind == Formation::Wall ? offset : 0.f);
+    return {team == 0 ? 470.f - depth * 95.f : 618.f + depth * 95.f,
+            gridBattle(s) ? 323.f + lane * 96.f : 399.f};
+}
 bool confirmation(const State& s) {
     return s.choices.size() == 2 &&
            (contains(s.choices[0].label, "Заменить") || contains(s.choices[0].label, "Перезаписать") ||
@@ -507,26 +520,42 @@ void Scene::settings(const State& s) {
     }
 }
 void Scene::actions(const State& s, float x, float y, float width, int columns) {
-    std::vector<MenuChoice> entries;
-    for (const auto& c : s.choices)
-        if (c.label.rfind("Купить:", 0) != 0 && !(s.recruiting && (c.value == 20 || c.value == 21)))
-            entries.push_back(c);
-    if (entries.empty())
-        return;
     const float step = FooterButtonWidth + FooterGap;
     columns = std::max(1, std::min(columns, static_cast<int>((width + FooterGap) / step)));
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        const auto& c = entries[i];
+    std::size_t i = 0;
+    for (const auto& c : s.choices) {
+        if (s.recruiting && c.value != 0 && c.value != 30 && c.value != uiAction::ClearArmy &&
+            c.value != uiAction::Back) continue;
         button(c.label, x + (i % columns) * step, y + (i / columns) * (FooterHeight + FooterGap),
                FooterButtonWidth, static_cast<int>(c.value), c.enabled, false, FooterHeight);
+        ++i;
     }
 }
 void Scene::recruitment(const State& s) {
     const auto& r = s.recruitment;
     const auto color = teamColor(r.activeTeam);
     header();
+    for (const auto& c : s.choices)
+        if (c.value == 22 || c.value == 23)
+            button(c.value == 22 ? "Отменить" : "Повторить",
+                   c.value == 22 ? 1084.f : 1242.f, 801, 148, static_cast<int>(c.value), c.enabled, false, 48);
     label(r.activeTeam == 0 ? "Синяя команда" : "Красная команда", 50, 120, 15, color);
     label(methodScreen(s) ? "Набор армии" : "Военная академия", 48, 145, 43, paper, true);
+    label("ПОСТРОЕНИЕ", 454, 121, 10, muted);
+    for (std::size_t i = 0; i < formationui::Options.size(); ++i) {
+        const auto& option = formationui::Options[i];
+        const auto offered = std::find_if(s.choices.begin(), s.choices.end(),
+            [&](const MenuChoice& choice) { return choice.value == option.action; });
+        if (offered == s.choices.end()) continue;
+        const float x = 454.f + i * 178.f;
+        const bool current = option.kind == r.armies[r.activeTeam].formation;
+        const sf::FloatRect bounds({x, 145}, {168, 38});
+        box(x, 145, 168, 38, current ? gold : bounds.contains(mouse_) ? raised : panel,
+            8, current ? gold : border);
+        const auto caption = u8(option.name);
+        text(caption, x + (168 - textWidth(caption, 13)) / 2, 155, 13, current ? ink : paper);
+        buttons_.push_back({bounds, static_cast<int>(option.action), offered->enabled});
+    }
     box(1008, 120, 382, 65, panel, 12, border);
     label("БЮДЖЕТ", 1028, 132, 10, muted);
     {
@@ -572,12 +601,6 @@ void Scene::recruitment(const State& s) {
             button("Выбрать", x + 28, 457, 318, static_cast<int>(c.value), c.enabled, i == 1);
             ++i;
         }
-        State footer = s;
-        footer.choices.clear();
-        for (const auto& c : s.choices)
-            if (c.value == 0 || c.value == 30 || c.value == uiAction::ClearArmy || c.value == uiAction::Back)
-                footer.choices.push_back(c);
-        actions(footer, 50, 800, 1340, 4);
     } else {
         for (std::size_t i = 0; i < r.offers.size(); ++i) {
             const auto& o = r.offers[i];
@@ -616,8 +639,8 @@ void Scene::recruitment(const State& s) {
                 button(unitui::fortified(o.kind) ? "Построить" : "Нанять", x + 18, 482, w - 36,
                        static_cast<int>(id), choice->enabled, false, 40);
         }
-        actions(s, 50, 800, 1340, 4);
     }
+    actions(s, 50, 800, 1340, 4);
     const auto& a = s.battle.armies[r.activeTeam];
     label("Состав армии / " + unitCount(a.units.size()), 50, 550, 14, color);
     const auto offset = std::clamp(displayedOffset(s, r.activeTeam), 0.f,
@@ -626,6 +649,11 @@ void Scene::recruitment(const State& s) {
         box(x, y + 3, 139, 140, alpha(sf::Color::Black, .2f), 11);
         box(x, y, 139, 140, ghost ? raised : panel, 11, ghost ? gold : border);
         label(std::to_string(index + 1), x + 12, y + 10, 11, color);
+        if (a.formation != Formation::Column) {
+            const formationui::Grid grid{a.formation, a.units.size()};
+            label("Ряд " + std::to_string(grid.rank(index) + 1) + " · " +
+                  std::to_string(grid.lane(index) + 1), x + 12, y + 34, 11, muted);
+        }
         warrior(unit.kind, x + 103, y + 38, 36, typeColor(unit.kind));
         const auto identity = cloneidentity::parse(unit.name);
         const auto name = battletext::unitLabel(identity.base);
@@ -721,10 +749,21 @@ std::optional<std::size_t> Scene::dropTarget(const DragState& drag) const {
 sf::Vector2f Scene::slotCenter(presentation::Slot slot, const State& s) const {
     if (!slot.valid())
         return {550, 405};
-    const auto index = s.effect ? presentation::formationIndex(*s.effect, slot.team, slot.index)
-                                : static_cast<float>(slot.index);
-    const float relative = index - displayedOffset(s, slot.team);
-    return {slot.team == 0 ? 470.f - relative * 95.f : 618.f + relative * 95.f, 399.f};
+    const auto index = static_cast<std::size_t>(slot.index);
+    const auto center = cellCenter(s, slot.team, index);
+    if (!s.effect) return center;
+    const auto& step = *s.effect;
+    const auto& previous = step.previousIndices[slot.team];
+    if (index < previous.size()) {
+        const auto start = cellCenter(s, slot.team, previous[index]);
+        return start + (center - start) * presentation::smooth(step.progress());
+    }
+    if (step.event.type == EventType::Clone && !step.committed && step.actor.valid() &&
+        slot.team == step.actor.team && slot.index >= step.actor.index) {
+        const auto next = cellCenter(s, slot.team, index + 1);
+        return center + (next - center) * presentation::smooth((step.progress() - .2f) / .3f);
+    }
+    return center;
 }
 void Scene::army(const State& s, int team) {
     const auto& a = s.battle.armies[team];
@@ -736,26 +775,30 @@ void Scene::army(const State& s, int team) {
     const bool knownCost = std::all_of(a.units.begin(), a.units.end(),
                                        [](const UnitSnapshot& unit) { return unit.detailsKnown; });
     label(unitCount(a.units.size()) + " · " + (knownCost ? moneyCount(static_cast<std::size_t>(a.totalCost))
-                                                        : "стоимость —"), left + 55, 215, 11, muted);
+                                                        : "стоимость —") + " · " + formationui::name(a.formation),
+          left + 55, 215, 11, muted);
     if (a.units.empty())
         label("Нет живых бойцов", left + 120, 418, 30, muted, true);
     const bool shifting = s.effect && s.effect->event.type == EventType::Clone &&
                           s.effect->actor.team == team && s.effect->progress() >= .2f &&
                           s.effect->progress() < .72f;
     const auto display = displayedOffset(s, team);
+    const formationui::Grid grid{a.formation, a.units.size()};
+    const bool compact = gridBattle(s);
+    const sf::FloatRect cardArea{{team == 0 ? 44.f : 572.f, 272.f}, {476.f, 294.f}};
     const bool moving = s.scrolls[team].has_value() || shifting ||
                         (s.effect && s.effect->movesFormation()) ||
                         std::abs(display - std::round(display)) > .001f;
     std::optional<sf::View> previousView;
-    if (moving) previousView = beginClip({{team == 0 ? 44.f : 572.f, 272.f}, {476.f, 294.f}});
+    if (moving || compact) previousView = beginClip(cardArea);
     const UnitSnapshot* hovered = nullptr;
     float hoveredX = 0;
     for (std::size_t i = 0; i < a.units.size(); ++i) {
-        const float logical = s.effect ? presentation::formationIndex(*s.effect, team, i) : static_cast<float>(i);
-        const float margin = moving ? 1.f : 0.f;
-        if (logical < display - margin || logical >= display + PageUnits + margin) continue;
         const auto& u = a.units[i];
         const auto center = slotCenter({team, static_cast<int>(i)}, s);
+        const sf::FloatRect bounds({center.x - 42, center.y - (compact ? 45.f : 102.f)},
+                                   {84, compact ? 90.f : 264.f});
+        if (!bounds.findIntersection(cardArea)) continue;
         float dx = 0, opacity = !u.detailsKnown || u.hp > 0 ? 1.f : .2f;
         bool actor = false, target = false;
         if (s.effect) {
@@ -772,16 +815,38 @@ void Scene::army(const State& s, int team) {
             if (actor && s.effect->event.type == EventType::Death)
                 opacity = std::max(.1f, 1 - p);
         }
-        if (shifting && static_cast<int>(i) >= s.effect->actor.index) {
-            if (!s.effect->committed)
-                dx += (team == 0 ? -95.f : 95.f) * presentation::smooth((s.effect->progress() - .2f) / .3f);
-            else if (static_cast<int>(i) == s.effect->actor.index)
-                opacity *= .75f + .25f * presentation::smooth((s.effect->progress() - .5f) / .2f);
-        }
+        if (shifting && s.effect->committed && static_cast<int>(i) == s.effect->actor.index)
+            opacity *= .75f + .25f * presentation::smooth((s.effect->progress() - .5f) / .2f);
         const float x = center.x - 42 + dx;
         const auto accent = s.effect && (s.effect->event.type == EventType::Clone) ? violet
                           : s.effect && s.effect->event.type == EventType::Heal ? green
                           : s.effect && s.effect->event.type == EventType::Buff ? gold : color;
+        if (compact) {
+            const float top = bounds.position.y;
+            box(x, top, 84, 90, actor || target ? raised : panel, 8,
+                actor || target ? accent : grid.rank(i) == 0 ? alpha(color, .65f) : border);
+            const auto inkColor = alpha(paper, opacity);
+            const auto identity = cloneidentity::parse(u.name);
+            const auto name = battletext::unitLabel(identity.base);
+            const auto kindColor = alpha(typeColor(u.kind), opacity);
+            text(fit((u.detailsKnown ? std::string(unitKindName(u.kind)) : "Клон"), 68, 10),
+                 x + 7, top + 4, 10, kindColor);
+            if (u.detailsKnown) warrior(u.kind, x + 66, top + 22, 23, kindColor, team == 1, opacity);
+            text(fit(name.first, 47, 10), x + 7, top + 20, 10, inkColor);
+            const auto badge = identity.number ? "Клон " + std::to_string(identity.number) : name.second;
+            text(fit(badge, 71, 10), x + 7, top + 36, 10, identity.number ? violet : gold);
+            text(fit(u.detailsKnown ? "А " + unitui::attackValue(u.kind, u.attack) + " · З " +
+                     unitui::defenseValue(u.kind, u.defense) : "А — · З —", 70, 10),
+                 x + 7, top + 49, 10, inkColor);
+            text(fit(u.detailsKnown ? std::to_string(std::max(0, u.hp)) + "/" +
+                     std::to_string(u.maxHp) : "?", 70, 10), x + 7, top + 65, 10, muted);
+            box(x + 7, top + 81, 70, 4, ink, 2);
+            const auto ratio = u.maxHp > 0 ? std::clamp(static_cast<float>(u.hp) / u.maxHp, 0.f, 1.f) : 0.f;
+            if (ratio > 0) box(x + 7, top + 81, 70 * ratio, 4, ratio > .3f ? color : red, 2);
+            if (bounds.contains(mouse_) && cardArea.contains(mouse_) && !s.playing &&
+                !s.scrolls[team] && u.detailsKnown) { hovered = &u; hoveredX = x; }
+            continue;
+        }
         box(x, 297, 84, 264, target ? sf::Color(39, 49, 51) : actor ? sf::Color(44, 51, 51) : panel, 12,
             (actor || target) ? accent : alpha(border, .75f));
         if (target || actor) {
@@ -846,16 +911,23 @@ void Scene::army(const State& s, int team) {
                  288, 12),
              tx + 12, 628, 12, paper);
     }
-    if (a.units.size() > PageUnits) {
-        const float width = 438.f * PageUnits / a.units.size();
-        const float at = std::clamp(display / presentation::maxOffset(a.units.size(), PageUnits), 0.f, 1.f);
-        box(left, 660, 438, 3, raised, 1);
-        // Both thumbs follow the formation from its front towards its rear.
-        box(left + (team == 0 ? 1 - at : at) * (438 - width), 660, width, 3, alpha(color, .65f), 1);
+    if (grid.length() > grid.visible()) {
+        const float at = std::clamp(display / presentation::maxOffset(grid.length(), grid.visible()), 0.f, 1.f);
+        if (grid.kind == Formation::Wall) {
+            const auto thumb = 288.f * grid.visible() / grid.length();
+            const float edge = team == 0 ? 50.f : 1039.f;
+            box(edge, 276, 3, 288, raised, 1);
+            box(edge, 276 + at * (288 - thumb), 3, thumb, alpha(color, .65f), 1);
+        } else {
+            const float width = 438.f * grid.visible() / grid.length();
+            box(left, 660, 438, 3, raised, 1);
+            box(left + (team == 0 ? 1 - at : at) * (438 - width), 660, width, 3, alpha(color, .65f), 1);
+        }
     }
     const auto first = static_cast<std::size_t>(std::floor(std::max(0.f, display)));
-    const auto last = std::min(a.units.size(), static_cast<std::size_t>(std::ceil(display + PageUnits)));
-    label(a.units.empty() ? "Нет бойцов" : "Позиции " + std::to_string(std::min(first + 1, a.units.size())) +
+    const auto last = std::min(grid.length(), static_cast<std::size_t>(std::ceil(display + grid.visible())));
+    label(a.units.empty() ? "Нет бойцов" : std::string(grid.kind == Formation::Wall ? "Места во фронте " : "Ряды ") +
+                                         std::to_string(std::min(first + 1, grid.length())) +
                                          "–" + std::to_string(last), left, 674, 11, muted);
 }
 void Scene::field(const State& s) {
@@ -884,8 +956,16 @@ void Scene::field(const State& s) {
         effects(s);
         endClip(previousView);
     }
+    if (s.deathFlash > 0.f) {
+        box(32, 140, 1020, 596, alpha(red, .15f * s.deathFlash), 18,
+            alpha(red, .95f * s.deathFlash));
+    }
     journal(s);
     if (s.waiting || s.playing) {
+        button("Отменить настройку", 32, 105, 190, UndoSetting, s.canUndoSetting, false, 28);
+        button("Повторить настройку", 230, 105, 196, RedoSetting, s.canRedoSetting, false, 28);
+        button(s.hitLog ? "Удары: вкл." : "Удары: выкл.", 1072, 105, 164, ToggleHitLog, true, false, 28);
+        button(s.deathAlert ? "Вспышка: вкл." : "Вспышка: выкл.", 1244, 105, 164, ToggleDeathAlert, true, false, 28);
         const float step = FooterButtonWidth + FooterGap;
         button(s.playing ? "Ход воспроизводится" : "Следующий ход", 32, 778, FooterButtonWidth, Next,
                !s.playing, false, FooterHeight);
@@ -893,7 +973,9 @@ void Scene::field(const State& s) {
                true, false, FooterHeight);
         button("Сохранить", 32 + 2 * step, 778, FooterButtonWidth, Save, true, false, FooterHeight);
         button("В главное меню", 32 + 3 * step, 778, FooterButtonWidth, 0, true, false, FooterHeight);
-        label("Enter / пробел — следующий ход     A — автобой     S — сохранить", 34, 851, 11, muted);
+        button("Отменить действие боя", 32, 840, FooterButtonWidth, Undo, s.waiting && s.canUndoTurn, false, 40);
+        button("Повторить действие боя", 32 + step, 840, FooterButtonWidth, Redo, s.waiting && s.canRedoTurn, false, 40);
+        label("Enter — ход     A — автобой     S — сохранить", 558, 851, 11, muted);
         label("Скорость", 643, 109, 12, muted);
         const int speedActions[] = {SpeedHalf, Speed, Speed2};
         const std::string speedNames[] = {"0.5×", "1×", "2×"};
@@ -952,18 +1034,16 @@ void Scene::effects(const State& s) {
     const auto& step = *s.effect;
     const auto& e = step.event;
     const float p = step.progress(), pulse = std::sin(p * Pi);
-    const auto position = [&](presentation::Slot slot) {
-        auto value = slotCenter(slot, s);
-        if (e.type == EventType::Clone && !step.committed && slot.valid() &&
-            slot.team == step.actor.team && slot.index >= step.actor.index)
-            value.x += (slot.team == 0 ? -95.f : 95.f) * presentation::smooth((p - .2f) / .3f);
-        return value;
+    const auto a = slotCenter(presentation::actorSlot(step), s), b = slotCenter(presentation::targetSlot(step), s);
+    const auto created = step.actor.valid() ? cellCenter(s, step.actor.team, step.actor.index) : a;
+    const bool compact = gridBattle(s);
+    const auto captionAbove = [compact](sf::Vector2f at, float rise) {
+        return sf::Vector2f(at.x, std::max(264.f, at.y - (compact ? 50.f : 119.f) - rise));
     };
-    const auto a = position(presentation::actorSlot(step)), b = position(presentation::targetSlot(step));
-    const auto created = slotCenter(step.actor, s);
     const auto onScreen = [&](presentation::Slot slot, sf::Vector2f at) {
         return slot.valid() && at.x >= ArmyAreas[slot.team].position.x &&
-               at.x <= ArmyAreas[slot.team].position.x + ArmyAreas[slot.team].size.x;
+               at.x <= ArmyAreas[slot.team].position.x + ArmyAreas[slot.team].size.x &&
+               at.y >= 272.f && at.y <= 566.f;
     };
     const bool sourceVisible = onScreen(presentation::targetSlot(step), b);
     const auto color = e.type == EventType::Heal ? green : e.type == EventType::Clone ? violet
@@ -1055,7 +1135,7 @@ void Scene::effects(const State& s) {
             box(a.x - 6, a.y - 15, 25, 34, raised, 4, violet);
             if (sourceVisible) {
                 line(a, b, alpha(violet, .8f), 3);
-                callout("Оригинал", b - sf::Vector2f(0, 126), violet, 1, 14);
+                callout("Оригинал", captionAbove(b, 7), violet, 1, 14);
             }
             const float t = presentation::smooth((p - .20f) / .30f);
             if (p >= .20f) {
@@ -1072,8 +1152,9 @@ void Scene::effects(const State& s) {
             }
         } else {
             // A new card occupies the space opened directly before the caster.
-            line(created + sf::Vector2f(-37, -98), created + sf::Vector2f(37, -98), violet, 4);
-            line(created + sf::Vector2f(-37, 153), created + sf::Vector2f(37, 153), violet, 4);
+            const float top = compact ? -42.f : -98.f, bottom = compact ? 42.f : 153.f;
+            line(created + sf::Vector2f(-37, top), created + sf::Vector2f(37, top), violet, 4);
+            line(created + sf::Vector2f(-37, bottom), created + sf::Vector2f(37, bottom), violet, 4);
         }
     }
     if (e.type == EventType::Death && p >= .25f) {
@@ -1090,7 +1171,7 @@ void Scene::effects(const State& s) {
     }
     if (p >= .5f) {
         const float opacity = p < .94f ? 1.f : (1 - p) / .06f;
-        const auto center = b - sf::Vector2f(0, 119 + (p - .5f) * 40);
+        const auto center = captionAbove(b, (p - .5f) * 40);
         if ((e.type == EventType::Melee || e.type == EventType::Shot) && sourceVisible)
             callout("−" + std::to_string(e.damage), center, red, opacity, 25);
         else if (e.type == EventType::Heal && sourceVisible)
@@ -1100,7 +1181,7 @@ void Scene::effects(const State& s) {
         else if (e.type == EventType::Clone && step.clone && onScreen(step.actor, created)) {
             const auto number = cloneidentity::parse(step.clone->name).number;
             callout(number ? "Клон " + std::to_string(number) : "Копия",
-                    created - sf::Vector2f(0, 123), violet, opacity, 19);
+                    captionAbove(created, 4), violet, opacity, 19);
         }
     }
     if (abilityView) { endClip(*abilityView); clip_ = previousClip; }
@@ -1138,7 +1219,7 @@ void Scene::archive(const State& s) {
         buttons_.push_back({{{x, y}, {630, 133}}, static_cast<int>(c.value), c.enabled});
         ++row;
     }
-    actions(nav, 80, 787, 1280, 4);
+    actions(nav, 80, 776, 1280, 4);
     notice(s, 80, 722, 1280);
 }
 void Scene::modal(const State& s) {
@@ -1189,7 +1270,9 @@ void Scene::modal(const State& s) {
 }
 bool Scene::saves(const State& s) const {
     return std::any_of(s.choices.begin(), s.choices.end(),
-                       [](const MenuChoice& c) { return c.label.find('\n') != std::string::npos; });
+                       [](const MenuChoice& c) {
+                           return c.label == "Предыдущая страница" || c.label.find('\n') != std::string::npos;
+                       });
 }
 void Scene::draw(sf::RenderTarget& target, const State& s, sf::Vector2f mouse) {
     target_ = &target;
@@ -1199,6 +1282,11 @@ void Scene::draw(sf::RenderTarget& target, const State& s, sf::Vector2f mouse) {
     textBounds_.clear();
     clip_.reset();
     background(s);
+    const auto navigation = [&] {
+        if (!s.sessionUndo && !s.sessionRedo) return;
+        button("Отменить переход", 966, 26, 210, static_cast<int>(uiAction::UndoSession), s.sessionUndo, false, 42);
+        button("Повторить переход", 1188, 26, 210, static_cast<int>(uiAction::RedoSession), s.sessionRedo, false, 42);
+    };
     if (s.handoff >= 0) {
         header();
         crest(656, 205, 126, teamColor(s.handoff));
@@ -1208,6 +1296,7 @@ void Scene::draw(sf::RenderTarget& target, const State& s, sf::Vector2f mouse) {
         button("Начать набор армии", 468, 600, FooterButtonWidth, Submit, true, false, FooterHeight);
         button("Назад", 468 + FooterButtonWidth + FooterGap, 600, FooterButtonWidth,
                static_cast<int>(uiAction::Back), true, false, FooterHeight);
+        navigation();
         return;
     }
     const bool confirm = confirmation(s);
@@ -1230,6 +1319,6 @@ void Scene::draw(sf::RenderTarget& target, const State& s, sf::Vector2f mouse) {
         s.enteringText || confirm) {
         buttons_.clear();
         modal(s);
-    }
+    } else navigation();
 }
 } // namespace sfmlui

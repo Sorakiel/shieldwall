@@ -168,6 +168,28 @@ void testArmies() {
     CHECK(output.str().find("\n\n\n") == std::string::npos);
 }
 
+void testRanksAndLanes() {
+    BattleSnapshot frame;
+    frame.armies[0] = example().armies[0];
+    frame.armies[1] = frame.armies[0];
+    frame.armies[0].formation = Formation::Triple;
+    frame.armies[1].formation = Formation::Wall;
+    std::istringstream input;
+    std::ostringstream output;
+    ConsoleView view(input, output);
+    view.showArmies(frame);
+    const auto blocks = tables(output.str());
+    CHECK(blocks.size() == 2);
+    if (blocks.size() != 2) return;
+    for (const auto& rows : blocks) {
+        CHECK(rows.size() == 5 && rows[3].size() == 5);
+        if (rows.size() != 5 || rows[3].size() != 5) return;
+    }
+    CHECK(blocks[0][3][3].find("Ряд 2") != std::string::npos);
+    CHECK(blocks[0][3][4].find("Место 1") != std::string::npos);
+    CHECK(blocks[1][3][3].find("Ряд 1") != std::string::npos);
+    CHECK(blocks[1][3][4].find("Место 4") != std::string::npos);
+}
 void testSaves() {
     std::istringstream input("2\n1\n5\n");
     std::ostringstream output;
@@ -224,6 +246,9 @@ void testTurnBlocksAndColors() {
     CHECK(log.lines[boundary + 1].team == -1);
     log.append(U"Ничья", -2, width, 20.f);
     CHECK(log.lines.back().team == -2);
+    log.rewind(17);
+    CHECK(log.lines.size() == boundary && log.lastTurn == 17);
+    CHECK(log.startTurn(18, width, 20.f) == 2);
     log.clear();
     CHECK(log.lines.empty());
     CHECK(log.startTurn(18, width, 20.f) == 1);
@@ -240,6 +265,11 @@ void testTurnBlocksAndColors() {
     view.battleMessage(18, 0, "Новый ход");
     CHECK(output.str() == "Ход 17\n[Синие] Синий удар\n[Красные] Красный удар\n\nХод 18\n[Синие] Новый ход\n");
     CHECK(output.str().find("\033[") == std::string::npos);
+    output.str("");
+    view.rewindBattle(17);
+    CHECK(output.str().find("Синий удар") != std::string::npos);
+    CHECK(output.str().find("Красный удар") != std::string::npos);
+    CHECK(output.str().find("Новый ход") == std::string::npos);
     view.clearDisplay();
     view.battleMessage(18, -2, "Ничья");
     CHECK(output.str().find("Ход 18\nНичья\n") != std::string::npos);
@@ -337,6 +367,7 @@ int main() {
     testRecruitment();
     testFortificationTables();
     testArmies();
+    testRanksAndLanes();
     testSaves();
     testWideAndCombiningNames();
     std::cout << (failures ? "Console layout tests failed\n" : "Console layout tests passed\n");

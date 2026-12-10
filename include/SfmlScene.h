@@ -15,6 +15,8 @@ inline constexpr float Width = 1440.f, Height = 900.f;
 inline constexpr int Next = 100, Auto = 101, Submit = 102, Save = 103, Cancel = 104, Speed = 105, Pause = 106,
                      Speed2 = 107, SpeedHalf = 109;
 inline constexpr int RemoveBase = 1000;
+inline constexpr int Undo = 110, Redo = 111;
+inline constexpr int ToggleHitLog = 116, ToggleDeathAlert = 117, UndoSetting = 118, RedoSetting = 119;
 inline constexpr float FooterButtonWidth = 246.f, FooterGap = 12.f, FooterHeight = 52.f;
 inline constexpr sf::Vector2f RosterCardSize{139.f, 140.f};
 inline constexpr std::size_t RosterUnits = 9;
@@ -41,7 +43,6 @@ struct RosterTransition {
     float progress = 0;
     std::optional<sf::Vector2f> drop;
 };
-inline constexpr std::size_t PageUnits = 5;
 inline constexpr unsigned LogSize = 14;
 inline constexpr int LogLines = 23;
 inline constexpr float LogWidth = 288.f;
@@ -51,6 +52,7 @@ struct Button {
     bool enabled;
 };
 struct State {
+    bool canUndoTurn = false, canRedoTurn = false;
     ViewStage stage = ViewStage::MainMenu;
     BattleSnapshot battle;
     RecruitmentSnapshot recruitment;
@@ -64,7 +66,10 @@ struct State {
     bool enteringNumber = false, enteringText = false, selectAll = false;
     NumberCancel numberCancel = NumberCancel::MainMenu;
     int handoff = -1, turn = 0, winner = -1, logOffset = 0;
+    bool sessionUndo = false, sessionRedo = false;
     float speed = 1.f, ambience = 0.f;
+    bool hitLog = false, deathAlert = false, canUndoSetting = false, canRedoSetting = false;
+    float deathFlash = 0.f;
     std::string prompt, input, error, result;
     NumberInput number;
     std::optional<presentation::Step> effect;

@@ -3,24 +3,66 @@
 
 RunResult BattleRunner::run(BattleEngine& engine, Army& a, Army& b, std::mt19937& logRng, BattleMode mode,
                             int turn, const std::function<void(int)>& onTurn,
-                            const std::function<void(int)>& onSave) {
-    ui_.setBattleProgress(turn, mode);
+                            const std::function<void(int)>& onSave, BattleTurnHistory* history) {
+    auto activeMode = [&] { return history && history->reviewing ? BattleMode::Manual : mode; };
+    auto save = [&]() -> std::optional<TurnAction> {
+        try {
+            if (onSave) onSave(turn);
+        } catch (const ViewSessionHistory& request) {
+            return request.redo ? TurnAction::RedoSession : TurnAction::UndoSession;
+        }
+        return std::nullopt;
+    };
+    auto changeMode = [&](TurnAction action) {
+        const auto next = action == TurnAction::Automatic ? BattleMode::Automatic : BattleMode::Manual;
+        if (history) history->reviewing = false;
+        if (next != mode) {
+            BattleModeCommand command{mode, next};
+            command.execute(mode);
+            if (history) history->record(command);
+        }
+    };
+    ui_.setBattleProgress(turn, activeMode());
     ui_.showArmies(a, b);
     while (!engine.finished()) {
-        const auto action = ui_.waitForTurn(mode);
-        if (action == TurnAction::Exit)
-            return {false, turn, mode};
+        ui_.setTurnHistory(history && history->previous(), history && history->next());
+        const auto action = ui_.waitForTurn(activeMode());
+        if (action == TurnAction::Exit || action == TurnAction::UndoSession || action == TurnAction::RedoSession)
+            return {false, turn, mode, action};
         if (action == TurnAction::Automatic || action == TurnAction::Manual) {
-            mode = action == TurnAction::Automatic ? BattleMode::Automatic : BattleMode::Manual;
-            ui_.setBattleProgress(turn, mode);
+            changeMode(action);
+            ui_.setBattleProgress(turn, activeMode());
             continue;
         }
         if (action == TurnAction::Save) {
-            if (onSave)
-                onSave(turn);
+            if (const auto request = save()) return {false, turn, mode, *request};
             continue;
         }
-        const auto events = engine.nextTurn();
+        const bool repeat = action == TurnAction::Redo;
+        if (action == TurnAction::Undo || repeat) {
+            const auto* entry = !history ? nullptr : repeat ? history->next() : history->previous();
+            if (!entry) continue;
+            if (const auto* setting = std::get_if<BattleModeCommand>(entry)) {
+                if (repeat) {
+                    setting->redo(mode);
+                    history->didRedo();
+                } else {
+                    setting->undo(mode);
+                    history->didUndo();
+                }
+                history->reviewing = false;
+                ui_.setBattleProgress(turn, mode);
+                continue;
+            }
+            if (!repeat) return {false, turn, mode, TurnAction::Undo};
+        }
+        BattleTurnCommand command = repeat ? std::get<BattleTurnCommand>(*history->next())
+            : BattleTurnCommand{turn, std::make_shared<const std::mt19937>(logRng), {}};
+        const auto events = repeat ? command.redo(engine, logRng) : command.execute(engine);
+        // A setting chosen during playback still takes effect immediately. Record
+        // it at the checkpoint so a partially presented turn never enters history.
+        std::vector<BattleModeCommand> playbackModes;
+        TurnAction interruption = TurnAction::Exit;
         // A calculated turn becomes a checkpoint only after its playback finishes.
         // During playback saves use the previous fully presented turn.
         struct HandlerScope {
@@ -30,28 +72,45 @@ RunResult BattleRunner::run(BattleEngine& engine, Army& a, Army& b, std::mt19937
             }
         } handlerScope{ui_};
         ui_.setPlaybackHandler([&](TurnAction request) {
-            if (request == TurnAction::Exit)
+            if (request == TurnAction::Exit || request == TurnAction::UndoSession || request == TurnAction::RedoSession) {
+                interruption = request;
                 return false;
+            }
             if (request == TurnAction::Save) {
-                if (onSave)
-                    onSave(turn);
+                if (const auto navigation = save()) {
+                    interruption = *navigation;
+                    return false;
+                }
             } else if (request == TurnAction::Automatic || request == TurnAction::Manual) {
-                mode = request == TurnAction::Automatic ? BattleMode::Automatic : BattleMode::Manual;
-                ui_.setBattleProgress(turn + 1, mode);
+                BattleModeCommand setting{mode, request == TurnAction::Automatic ? BattleMode::Automatic : BattleMode::Manual};
+                if (setting.before != setting.after) playbackModes.push_back(setting);
+                setting.execute(mode);
+                if (history) history->reviewing = false;
+                ui_.setBattleProgress(turn + 1, activeMode());
             }
             return true;
         });
         try {
             ui_.showEvents(events, logRng);
         } catch (const PlaybackStopped&) {
-            return {false, turn, mode};
+            logRng = *command.phrases;
+            if (history) for (const auto& setting : playbackModes) history->record(setting);
+            return {false, turn, mode, interruption};
         }
         ui_.setPlaybackHandler({});
+        if (history) {
+            command.journal = std::make_shared<const std::vector<BattleJournalEntry>>(ui_.takeTurnJournal());
+            if (repeat && playbackModes.empty()) history->replaceRedo(std::move(command));
+            else {
+                for (const auto& setting : playbackModes) history->record(setting);
+                history->record(std::move(command));
+            }
+        }
         ++turn;
         if (onTurn)
             onTurn(turn);
         ui_.message("Ход завершён. Состав армий:");
-        ui_.setBattleProgress(turn, mode);
+        ui_.setBattleProgress(turn, activeMode());
         ui_.showArmies(a, b);
     }
     ui_.showResult(engine.winner());

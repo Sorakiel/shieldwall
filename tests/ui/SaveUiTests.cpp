@@ -59,6 +59,11 @@ public:
     ViewStage stage = ViewStage::MainMenu;
     void setStage(ViewStage value) override { stage = value; }
     bool textWasRead = false;
+    bool canUndoNavigation = false, canRedoNavigation = false;
+    void setSessionHistory(bool undo, bool redo) override {
+        canUndoNavigation = undo;
+        canRedoNavigation = redo;
+    }
     bool displayedArmy = false, displayedResult = false;
     std::vector<bool> cleanModeScreens;
     void clearDisplay() override { displayedArmy = displayedResult = false; visibleMessages.clear(); }
@@ -94,6 +99,11 @@ public:
         }
         if (actions.empty()) return std::nullopt;
         const auto value = actions.front(); actions.pop_front();
+        if (value == uiAction::UndoSession || value == uiAction::RedoSession) {
+            const bool redo = value == uiAction::RedoSession;
+            CHECK(redo ? canRedoNavigation : canUndoNavigation);
+            throw ViewSessionHistory{redo};
+        }
         bool enabled = false;
         for (const auto& choice : choices) if (choice.value == value && choice.enabled) enabled = true;
         CHECK(enabled);
@@ -462,6 +472,37 @@ void testCancelLoadedSettings(const UnitCatalog& catalog) {
     }
 }
 
+void testUndoAndRedoReplacement(const UnitCatalog& catalog) {
+    SaveDirectory dir;
+    auto old = battle(catalog);
+    auto game = BattleReplay::replay(old);
+    while (!game.engine->finished()) {
+        game.engine->nextTurn();
+        ++old.turn;
+    }
+    old.phase = SavePhase::Result;
+    SaveService::saveToFile(old, dir.autosave());
+    auto other = battle(catalog, 1);
+    other.seed = 987;
+    SaveService::saveToFile(other, dir.named("other").string());
+    ScriptView view;
+    view.actions = {2, 1, 2, 2, 1, 2, uiAction::RedoSession, 0};
+    view.turns = {TurnAction::UndoSession, TurnAction::Save, TurnAction::Exit};
+    view.texts = {std::string("after-redo")};
+    bool sawOldResult = false;
+    view.beforeChoice = [&] {
+        if (view.stage == ViewStage::Result && view.canRedoNavigation) {
+            const auto restored = SaveService::loadFromFile(dir.autosave());
+            CHECK(restored.phase == SavePhase::Result && restored.seed == old.seed && restored.turn == old.turn);
+            sawOldResult = view.displayedResult && view.displayedArmy;
+        }
+    };
+    run(view, catalog, dir);
+    CHECK(sawOldResult && view.actions.empty() && view.turns.empty());
+    const auto repeated = SaveService::loadFromFile(dir.named("after-redo").string());
+    CHECK(repeated.phase == SavePhase::Battle && repeated.seed == other.seed && repeated.turn == other.turn);
+}
+
 void testLoadNoticeSurvivesReturn(const UnitCatalog& catalog) {
     SaveDirectory dir;
     ScriptView view;
@@ -631,6 +672,7 @@ int main() {
         testLoadClearsPreviousDisplay(catalog);
         testBackFromLoadedModeRestoresResult(catalog);
         testCancelLoadedSettings(catalog);
+        testUndoAndRedoReplacement(catalog);
         testLoadNoticeSurvivesReturn(catalog);
         testSaveLocationAndLegacyImport(catalog);
         testSequentialConsoleMenus();

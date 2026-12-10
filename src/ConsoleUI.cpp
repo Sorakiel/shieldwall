@@ -5,6 +5,7 @@
 #include "CloneEventData.h"
 #include "Mage.h"
 #include <utility>
+#include <unordered_set>
 
 ConsoleUI::ConsoleUI(std::istream& in, std::ostream& out)
     : ownedView_(std::make_unique<ConsoleView>(in, out)), view_(ownedView_.get()) {
@@ -64,11 +65,14 @@ void ConsoleUI::showArmies(Army& a, Army& b) {
     for (int team = 0; team < 2; ++team) {
         auto& output = snapshot.armies[team];
         Army& army = *armies[team];
+        observers_[team].clear();
         output.name = EventFormatter::teamName(team);
         output.totalCost = army.totalCost();
+        output.formation = army.formation();
         output.units.reserve(army.size());
         for (std::size_t i = 0; i < army.size(); ++i) {
-            const Unit& unit = *army.at(i);
+            Unit& unit = *army.at(i);
+            observers_[team].subscribe(unit);
             const auto* archer = dynamic_cast<const Archer*>(&unit);
             output.clonesCreated = std::max(output.clonesCreated, cloneidentity::parse(unit.name()).number);
             const auto* mage = dynamic_cast<const Mage*>(&unit);
@@ -86,7 +90,45 @@ void ConsoleUI::showArmies(Army& a, Army& b) {
     view_->showArmies(snapshot);
 }
 
+void ConsoleUI::presentObservedHit(const BattleEvent& event, bool newClone) {
+    auto logHit = [&](int team, std::string text) {
+        turnJournal_.push_back({event.turn, team, std::move(text)});
+        restoreJournalEntry(turnJournal_.back());
+    };
+    if ((event.type != EventType::Melee && event.type != EventType::Shot) ||
+        (event.team != 0 && event.team != 1)) return;
+    const int team = 1 - event.team;
+    auto& observers = observers_[team];
+    auto& hits = observers.journal->hits;
+    const bool observed = !hits.empty() && hits.front().name == event.target && hits.front().after == event.hpLeft;
+    if (observed) {
+        const auto hit = std::move(hits.front());
+        hits.pop_front();
+        if (view_->battleSettings().hitLog) {
+            logHit(team, "Удар по «" + hit.name + "»: сила " +
+                std::to_string(hit.incoming) + ", здоровье " + std::to_string(hit.before) +
+                " → " + std::to_string(hit.after) + ".");
+        }
+    } else if (newClone && view_->battleSettings().hitLog) {
+        // A clone can be shot inside nextTurn(), before the UI sees it to subscribe.
+        // The event records actual HP loss, including overkill clamping, but not raw attack power.
+        logHit(team, "Удар по «" + event.target + "»: урон " +
+            std::to_string(event.damage) + ", здоровье " + std::to_string(event.hpLeft + event.damage) +
+            " → " + std::to_string(event.hpLeft) + ".");
+    }
+    auto& deaths = observers.alert->victims;
+    if (event.hpLeft == 0 && !deaths.empty() && deaths.front() == event.target) {
+        deaths.pop_front();
+        if (view_->battleSettings().deathAlert) view_->signalDeath();
+    } else if (newClone && !observed && event.hpLeft == 0 && event.damage > 0 &&
+               view_->battleSettings().deathAlert) {
+        view_->signalDeath();
+    }
+}
+
 void ConsoleUI::showEvents(const std::vector<BattleEvent>& events, std::mt19937& rng) {
+    turnJournal_.clear();
+    std::array<std::unordered_set<std::string>, 2> newClones;
     for (const BattleEvent& event : events) {
         std::string cloneName;
         if (event.type == EventType::Clone && event.team >= 0 && event.team < 2) {
@@ -95,11 +137,20 @@ void ConsoleUI::showEvents(const std::vector<BattleEvent>& events, std::mt19937&
             ++number;
             cloneName = data.name.empty() ? cloneidentity::numbered(event.target, number) : data.name;
             number = std::max(number, cloneidentity::parse(cloneName).number);
+            newClones[event.team].insert(cloneName);
         }
         // Formatting every event preserves the separate journal RNG sequence.
         const auto step = eventPlayback_.begin(eventFrame_, event);
         eventPlayback_.commit(eventFrame_, step);
-        view_->presentBattleEvent(event, EventFormatter::format(event, rng, false, cloneName), step.visible);
+        const auto text = EventFormatter::format(event, rng, false, cloneName);
+        if (step.visible) turnJournal_.push_back({event.turn, event.team, text});
+        if ((event.type == EventType::Shot || event.type == EventType::Melee) &&
+            (event.team == 0 || event.team == 1)) {
+            const bool newClone = newClones[1 - event.team].count(event.target) != 0;
+            view_->presentBattleEvent(event, text, step.visible, [&] { presentObservedHit(event, newClone); });
+        } else {
+            view_->presentBattleEvent(event, text, step.visible);
+        }
     }
     view_->finishBattleEvents();
 }

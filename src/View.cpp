@@ -36,11 +36,11 @@ std::string specialActionDescription(UnitKind kind, int power, int range) {
     case UnitKind::GulyayGorod:
         return "Не атакует | Не лечится и не клонируется";
     case UnitKind::Archer:
-        return "Выстрел: атака " + std::to_string(power) + " | дальность " + std::to_string(range) + " | не с первой позиции";
+        return "Выстрел: атака " + std::to_string(power) + " | дальность " + std::to_string(range);
     case UnitKind::Mage:
-        return "Клонирование: шанс " + std::to_string(power) + "% | радиус " + std::to_string(range) + "; свои лёгкие и лучники | не с первой позиции";
+        return "Клонирование: шанс " + std::to_string(power) + "% | радиус " + std::to_string(range) + "; свои лёгкие и лучники | пока нет врага напротив";
     case UnitKind::Healer:
-        return "Лечение: до " + std::to_string(power) + " здоровья | радиус " + std::to_string(range) + "; союзник, кроме мага | не с первой позиции";
+        return "Лечение: до " + std::to_string(power) + " здоровья | радиус " + std::to_string(range) + "; союзник, кроме мага | пока нет врага напротив";
     }
     return "";
 }

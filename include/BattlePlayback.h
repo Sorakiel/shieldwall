@@ -224,7 +224,8 @@ public:
                 int matches = 0, selected = -1;
                 for (std::size_t i = 0; i < own.units.size(); ++i) {
                     const auto& unit = own.units[i];
-                    if (range > 0 && std::abs(static_cast<int>(i) - actor) > range) continue;
+                    if (range > 0 && FormationStrategy::forKind(own.formation).distance(i, actor, own.units.size())
+                                       > static_cast<std::size_t>(range)) continue;
                     if (unit.name != event.target || defeated(unit) ||
                         (unit.kind != UnitKind::Light && unit.kind != UnitKind::Archer)) continue;
                     ++matches;

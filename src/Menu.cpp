@@ -14,6 +14,7 @@
 #include "MilitaryAcademy.h"
 #include "BattleReplay.h"
 #include "BattleRunner.h"
+#include "BattleTurnHistory.h"
 #include "EventFormatter.h"
 #include "SaveSlots.h"
 #include "UnitPresentation.h"
@@ -55,7 +56,7 @@ std::string saveLabel(const SaveSummary& summary) {
     return text.str();
 }
 
-using Builders = std::array<std::unique_ptr<ArmyBuilder>, 2>;
+using Builders = std::array<std::optional<ArmyBuilder>, 2>;
 
 RecruitmentSnapshot recruitmentFrame(const Builders& builders, const MilitaryAcademy& academy, int team,
                                      bool privateInput) {
@@ -71,6 +72,7 @@ RecruitmentSnapshot recruitmentFrame(const Builders& builders, const MilitaryAca
         if (privateInput && index != team)
             continue;
         army.totalCost = builders[index]->spent();
+        army.formation = builders[index]->formation();
         for (const auto& record : builders[index]->units()) {
             army.units.push_back(
                 {record.spec.kind, record.name, unitui::startingHp(record.spec.kind, record.spec.maxHp),
@@ -127,19 +129,12 @@ void clearSession(BattleSession& session) {
     session.turn = 0;
 }
 
-} // namespace
+enum class State { Welcome, Setup, Recruitment, Ready, Load, Battle, Result, Exit };
 
-void Menu::run(const std::vector<std::string>& initialMessages) {
-    if (catalog_.specs().empty())
-        throw DataError("В каталоге нет типов юнитов");
-    const auto cheapest =
-        std::min_element(catalog_.specs().begin(), catalog_.specs().end(),
-                         [](const UnitSpec& a, const UnitSpec& b) { return a.cost < b.cost; });
-    const auto minBudget = static_cast<std::uint32_t>(cheapest->cost);
-    MilitaryAcademy academy(catalog_);
+struct Party {
     Builders builders;
-    BattleSession session;
     SaveData data;
+    BattleTurnHistory battleHistory;
     std::mt19937 armyRng, logRng;
     BattleMode mode = BattleMode::Automatic;
     bool privateInput = false;
@@ -152,6 +147,84 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
     bool needHandoff = true, draftInitialized = false;
     RecruitmentScreen recruitScreen = RecruitmentScreen::Methods;
     ArmyAlgorithm generatedAlgorithm = ArmyAlgorithm::Random;
+    std::size_t archivePage = 0;
+    bool deleting = false;
+};
+
+// Keep live engine references out of history. SaveData identifies a completed
+// turn; the engine is rebuilt only when a transition back to a battle is used.
+class PartyNavigation : public Party {
+public:
+    template <class Action> void execute(Action action) {
+        Party before = *this;
+        commands.reserve(cursor + 1);
+        action();
+        commands.resize(cursor);
+        commands.push_back(std::move(before));
+        ++cursor;
+    }
+
+    bool canUndo() const { return cursor != 0; }
+    bool canRedo() const { return cursor < commands.size(); }
+    void discardRedo() { commands.resize(cursor); }
+
+    template <class Action> void loadSelectedParty(Action action) {
+        // Opening the archive, paging and confirming a file form one load.
+        // The opening command already owns the original party for undo.
+        auto opening = cursor;
+        while (opening && commands[opening - 1].state == State::Load) --opening;
+        if (opening && commands[opening - 1].state == loadReturn) {
+            action();
+            cursor = opening;
+            discardRedo();
+        } else {
+            execute(action);
+        }
+    }
+
+    void undo(BattleSession& live) { restore(false, live); }
+    void redo(BattleSession& live) { restore(true, live); }
+private:
+    void restore(bool forward, BattleSession& live) {
+        if (forward ? !canRedo() : !canUndo()) return;
+        auto& dest = commands[forward ? cursor : cursor - 1];
+        BattleSession restored;
+        if (dest.state == State::Ready || dest.state == State::Battle || dest.state == State::Result ||
+            (dest.state == State::Load && dest.loadReturn == State::Result))
+            restored = BattleReplay::replay(dest.data);
+        clearSession(live);
+        live = std::move(restored);
+        std::swap(static_cast<Party&>(*this), dest);
+        if (forward) ++cursor;
+        else --cursor;
+        resultShown = false;
+        if (privateInput && state == State::Recruitment) needHandoff = true;
+    }
+    std::vector<Party> commands;
+    std::size_t cursor = 0;
+};
+
+class MenuController : private PartyNavigation {
+public:
+    MenuController(UserInterface& ui, const UnitCatalog& catalog, const std::string& autosavePath)
+        : ui_(ui), catalog_(catalog), autosavePath_(autosavePath) {}
+    void run(const std::vector<std::string>& initialMessages);
+private:
+    UserInterface& ui_;
+    const UnitCatalog& catalog_;
+    const std::string& autosavePath_;
+};
+
+void MenuController::run(const std::vector<std::string>& initialMessages) {
+    if (catalog_.specs().empty())
+        throw DataError("В каталоге нет типов юнитов");
+    const auto cheapest =
+        std::min_element(catalog_.specs().begin(), catalog_.specs().end(),
+                         [](const UnitSpec& a, const UnitSpec& b) { return a.cost < b.cost; });
+    const auto minBudget = static_cast<std::uint32_t>(cheapest->cost);
+    MilitaryAcademy academy(catalog_);
+    BattleSession session;
+    bool restoreJournal = false;
     std::vector<std::string> pendingMessages = initialMessages;
     auto showPendingMessages = [&] {
         for (const auto& text : pendingMessages)
@@ -209,6 +282,7 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                 snapshot.phase = phase;
                 snapshot.turn = turn;
                 archiveHistory.save(path.string(), snapshot);
+                discardRedo();
                 ui_.message("Сохранено: " + name + " (ход " + std::to_string(turn) + ").");
                 return;
             } catch (const DataError& error) {
@@ -220,9 +294,9 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
         }
     };
     auto selectSave = [&]() -> std::optional<std::string> {
-        bool deleting = false;
-        std::size_t page = 0;
+        auto& page = archivePage;
         while (true) {
+            ui_.setSessionHistory(canUndo(), canRedo());
             // Refresh after deletion and keep the last page within the new list.
             const auto saves = SaveSlots::list(saveDir);
             if (saves.empty() && !archiveHistory.canUndo() && !archiveHistory.canRedo()) {
@@ -250,27 +324,27 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
             choices.push_back({nextPage, "Следующая страница", end < saves.size()});
             choices.push_back({toggleDelete, deleting ? "К списку сохранений" : "Удаление сохранений"});
             choices.push_back({0, "Назад", true, true});
-            const auto undo = toggleDelete + 1, redo = undo + 1;
-            if (archiveHistory.canUndo()) choices.push_back({undo, "Отменить изменение архива"});
-            if (archiveHistory.canRedo()) choices.push_back({redo, "Повторить изменение архива"});
+            const auto undoArchive = toggleDelete + 1, redoArchive = undoArchive + 1;
+            if (archiveHistory.canUndo()) choices.push_back({undoArchive, "Отменить изменение архива"});
+            if (archiveHistory.canRedo()) choices.push_back({redoArchive, "Повторить изменение архива"});
             const auto action = ui_.choose(choices);
-            if (action && (*action == undo || *action == redo)) {
-                if (*action == undo) archiveHistory.undo();
+            if (action && (*action == undoArchive || *action == redoArchive)) {
+                if (*action == undoArchive) archiveHistory.undo();
                 else archiveHistory.redo();
                 continue;
             }
             if (!action || *action == 0)
                 return std::nullopt;
             if (*action == toggleDelete) {
-                deleting = !deleting;
+                execute([&] { deleting = !deleting; });
                 continue;
             }
             if (*action == nextPage) {
                 if (end < saves.size())
-                    ++page;
+                    execute([&] { ++page; });
             } else if (*action == previousPage) {
                 if (page > 0)
-                    --page;
+                    execute([&] { --page; });
             } else if (*action <= saves.size() && *action > page * savesPerPage && *action <= end) {
                 const auto& selected = saves[*action - 1];
                 if (!deleting) {
@@ -291,12 +365,14 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                     throw DataError("Файл находится вне папки сохранений");
                 }
                 const bool removed = archiveHistory.erase(file.string());
+                if (removed) discardRedo();
                 ui_.message(removed ? "Сохранение удалено."
                                       : "Сохранение уже отсутствует.");
             }
         }
     };
     auto saveRecruitment = [&] {
+        discardRedo();
         data.formations = {builders[0]->formation(), builders[1]->formation()};
         data.armyA = builders[0]->units();
         data.armyB = builders[1]->units();
@@ -309,8 +385,6 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                                         {2, "По одному ходу"},
                                         {uiAction::Back, "Назад", true, true},
                                         {0, "В главное меню"}});
-        if (choice && (*choice == 1 || *choice == 2))
-            mode = *choice == 2 ? BattleMode::Manual : BattleMode::Automatic;
         return choice;
     };
     auto selectInput = [&] {
@@ -320,8 +394,6 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                                         {2, "Скрытый набор"},
                                         {uiAction::Back, "Назад", true, true},
                                         {0, "В главное меню"}});
-        if (choice && (*choice == 1 || *choice == 2))
-            privateInput = *choice == 2;
         return choice;
     };
     auto generateDraft = [&] {
@@ -332,6 +404,7 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
     };
     auto enterReady = [&] {
         clearSession(session);
+        battleHistory = {};
         session.armyA = std::make_unique<Army>(builders[0]->build());
         session.armyB = std::make_unique<Army>(builders[1]->build());
         session.engine = std::make_unique<BattleEngine>(*session.armyA, *session.armyB, data.seed);
@@ -341,16 +414,59 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
         checkpoint(SavePhase::Battle, 0);
         state = State::Ready;
     };
+    auto undoBattleTurn = [&] {
+        if (!battleHistory.undoTurn(session, data, logRng)) return;
+        battleHistory.reviewing = true;
+        ui_.rewindBattle(session.turn);
+        checkpoint(SavePhase::Battle, session.turn);
+        resultShown = resultSaved = false;
+        state = State::Battle;
+    };
     auto startNewSetup = [&] {
         clearSession(session);
-        builders = {};
-        draftInitialized = false;
-        setupStep = 0;
-        setupBudget = 120;
-        setupSeed = 42;
+        static_cast<Party&>(*this) = Party{};
+        state = State::Setup;
+    };
+    auto openArchive = [&] {
+        loadReturn = state;
+        archivePage = 0;
+        deleting = false;
+        state = State::Load;
+    };
+
+    auto finishSetup = [&] {
+        const bool changedSeed = !draftInitialized || data.seed != setupSeed;
+        const bool changedBudget = !draftInitialized || data.costLimit != static_cast<int>(setupBudget);
+        clearSession(session);
+        if (changedSeed) {
+            armyRng.seed(setupSeed);
+            logRng.seed(setupSeed);
+        }
+        if (changedBudget) {
+            for (auto& builder : builders) {
+                const auto records = builder && builder->spent() <= static_cast<int>(setupBudget)
+                                         ? builder->units()
+                                         : std::vector<UnitRecord>{};
+                builder = ArmyBuilder::restore(catalog_, static_cast<int>(setupBudget), records,
+                                         builder ? builder->formation() : Formation::Column);
+            }
+        }
+        data.costLimit = static_cast<int>(setupBudget);
+        data.seed = setupSeed;
+        draftInitialized = true;
+        resultShown = false;
+        resultSaved = false;
+        recruitTeam = 0;
+        recruitScreen = RecruitmentScreen::Methods;
+        needHandoff = true;
+        handoffReturn = -1;
+        saveRecruitment();
+        state = State::Recruitment;
     };
 
     while (state != State::Exit) {
+      ui_.setSessionHistory(canUndo(), canRedo());
+      try {
         switch (state) {
         case State::Welcome: {
             ui_.clearDisplay();
@@ -360,84 +476,48 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
             const auto choice = ui_.choose({{1, "Новая партия"}, {2, "Загрузить"}, {0, "Выход"}});
             if (!choice || *choice == 0)
                 return;
-            loadReturn = State::Welcome;
-            if (*choice == 1)
-                startNewSetup();
-            state = *choice == 2 ? State::Load : State::Setup;
+            execute([&] {
+                if (*choice == 1) startNewSetup();
+                else openArchive();
+            });
             break;
         }
         case State::Setup: {
             ui_.setStage(ViewStage::Setup);
-            bool cancelled = false;
-            while (setupStep < 4 && !cancelled) {
-                try {
-                    if (setupStep < 2) {
-                        const auto value =
-                            setupStep == 0 ? ui_.readSetupNumber("Бюджет каждой армии: ", minBudget,
-                                                                 std::numeric_limits<int>::max(),
-                                                                 NumberCancel::Previous, setupBudget)
-                                           : ui_.readSetupNumber("Seed для случайной генерации (например, 42): ", 0,
-                                                                 std::numeric_limits<std::uint32_t>::max(),
-                                                                 NumberCancel::Previous, setupSeed);
-                        if (!value) {
-                            cancelled = true;
-                            break;
-                        }
-                        if (setupStep == 0)
-                            setupBudget = *value;
-                        else
-                            setupSeed = *value;
-                        ++setupStep;
-                    } else {
-                        const auto choice = setupStep == 2 ? selectMode() : selectInput();
-                        if (!choice || *choice == 0) {
-                            cancelled = true;
-                            break;
-                        }
-                        if (*choice == uiAction::Back)
-                            --setupStep;
-                        else
+            try {
+                if (setupStep < 2) {
+                    const auto value = setupStep == 0
+                        ? ui_.readSetupNumber("Бюджет каждой армии: ", minBudget, std::numeric_limits<int>::max(),
+                                              NumberCancel::Previous, setupBudget)
+                        : ui_.readSetupNumber("Seed для случайной генерации (например, 42): ", 0,
+                                              std::numeric_limits<std::uint32_t>::max(), NumberCancel::Previous, setupSeed);
+                    execute([&] {
+                        if (!value) state = State::Welcome;
+                        else {
+                            (setupStep == 0 ? setupBudget : setupSeed) = *value;
                             ++setupStep;
-                    }
-                } catch (const ViewBack&) {
-                    if (setupStep == 0)
-                        cancelled = true;
-                    else
-                        --setupStep;
+                        }
+                    });
+                } else {
+                    const auto choice = setupStep == 2 ? selectMode() : selectInput();
+                    execute([&] {
+                        if (!choice || *choice == 0) state = State::Welcome;
+                        else if (*choice == uiAction::Back) --setupStep;
+                        else if (setupStep == 2) {
+                            mode = *choice == 2 ? BattleMode::Manual : BattleMode::Automatic;
+                            ++setupStep;
+                        } else {
+                            privateInput = *choice == 2;
+                            finishSetup();
+                        }
+                    });
                 }
+            } catch (const ViewBack&) {
+                execute([&] {
+                    if (setupStep == 0) state = State::Welcome;
+                    else --setupStep;
+                });
             }
-            if (cancelled) {
-                state = State::Welcome;
-                break;
-            }
-            const bool changedSeed = !draftInitialized || data.seed != setupSeed;
-            const bool changedBudget = !draftInitialized || data.costLimit != static_cast<int>(setupBudget);
-            clearSession(session);
-            if (changedSeed) {
-                armyRng.seed(setupSeed);
-                logRng.seed(setupSeed);
-            }
-            if (changedBudget) {
-                for (auto& builder : builders) {
-                    const auto records = builder && builder->spent() <= static_cast<int>(setupBudget)
-                                             ? builder->units()
-                                             : std::vector<UnitRecord>{};
-                    builder = std::make_unique<ArmyBuilder>(
-                        ArmyBuilder::restore(catalog_, static_cast<int>(setupBudget), records,
-                                             builder ? builder->formation() : Formation::Column));
-                }
-            }
-            data.costLimit = static_cast<int>(setupBudget);
-            data.seed = setupSeed;
-            draftInitialized = true;
-            resultShown = false;
-            resultSaved = false;
-            recruitTeam = 0;
-            recruitScreen = RecruitmentScreen::Methods;
-            needHandoff = true;
-            handoffReturn = -1;
-            saveRecruitment();
-            state = State::Recruitment;
             break;
         }
         case State::Recruitment: {
@@ -448,16 +528,18 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                     if (!ui_.handoff(team))
                         return;
                 } catch (const ViewBack&) {
-                    needHandoff = false;
-                    if (handoffReturn < 0) {
-                        setupStep = 3;
-                        state = State::Setup;
-                    } else if (handoffReturn == 2)
-                        enterReady();
-                    else {
-                        recruitTeam = handoffReturn;
-                        recruitScreen = RecruitmentScreen::Methods;
-                    }
+                    execute([&] {
+                        needHandoff = false;
+                        if (handoffReturn < 0) {
+                            setupStep = 3;
+                            state = State::Setup;
+                        } else if (handoffReturn == 2)
+                            enterReady();
+                        else {
+                            recruitTeam = handoffReturn;
+                            recruitScreen = RecruitmentScreen::Methods;
+                        }
+                    });
                     break;
                 }
             }
@@ -484,29 +566,40 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
             choices.push_back({0, "В главное меню"});
             choices.push_back({22, "Отменить изменение", builders[team]->canUndo()});
             choices.push_back({23, "Повторить изменение", builders[team]->canRedo()});
+            for (const auto& option : formationui::Options)
+                choices.push_back({option.action, option.name, option.kind != builders[team]->formation()});
             const auto choice = ui_.choose(choices);
             if (!choice)
                 return;
             if (*choice == 0) {
-                state = State::Welcome;
+                execute([&] { state = State::Welcome; });
                 break;
             }
             if (*choice == uiAction::Back) {
-                if (recruitScreen != RecruitmentScreen::Methods)
-                    recruitScreen = RecruitmentScreen::Methods;
-                else if (team == 1) {
-                    recruitTeam = 0;
-                    needHandoff = true;
-                    handoffReturn = 1;
-                } else {
-                    setupStep = 3;
-                    state = State::Setup;
-                }
+                execute([&] {
+                    if (recruitScreen != RecruitmentScreen::Methods)
+                        recruitScreen = RecruitmentScreen::Methods;
+                    else if (team == 1) {
+                        recruitTeam = 0;
+                        needHandoff = true;
+                        handoffReturn = 1;
+                    } else {
+                        setupStep = 3;
+                        state = State::Setup;
+                    }
+                });
                 break;
             }
             if (*choice == 22 || *choice == 23) {
                 if (*choice == 22) builders[team]->undo();
                 else builders[team]->redo();
+                saveRecruitment();
+                break;
+            }
+            const auto formation = std::find_if(formationui::Options.begin(), formationui::Options.end(),
+                [&](const auto& option) { return option.action == *choice; });
+            if (formation != formationui::Options.end()) {
+                builders[team]->setFormation(formation->kind);
                 saveRecruitment();
                 break;
             }
@@ -520,20 +613,21 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                     ui_.message("В армии должен быть хотя бы один боец. Выберите автоматический или ручной набор.");
                     break;
                 }
-                if (team == 0) {
-                    recruitTeam = 1;
-                    recruitScreen = RecruitmentScreen::Methods;
-                    needHandoff = true;
-                    handoffReturn = 0;
-                    break;
-                }
-                enterReady();
+                execute([&] {
+                    if (team == 1) enterReady();
+                    else {
+                        recruitTeam = 1;
+                        recruitScreen = RecruitmentScreen::Methods;
+                        needHandoff = true;
+                        handoffReturn = 0;
+                    }
+                });
                 break;
             }
             if (recruitScreen == RecruitmentScreen::Methods &&
                 (*choice == 1 || *choice == 2 || *choice == 3)) {
                 if (*choice == 2)
-                    recruitScreen = RecruitmentScreen::Academy;
+                    execute([&] { recruitScreen = RecruitmentScreen::Academy; });
                 else if (*choice == 1 || *choice == 3) {
                     generatedAlgorithm = *choice == 3 ? ArmyAlgorithm::Compact : ArmyAlgorithm::Random;
                     generateDraft();
@@ -588,83 +682,84 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
             if (!choice)
                 return;
             if (*choice == 0) {
-                state = State::Welcome;
+                execute([&] { state = State::Welcome; });
                 break;
             }
             if (*choice == uiAction::Back) {
-                clearSession(session);
-                saveRecruitment();
-                recruitTeam = 1;
-                recruitScreen = RecruitmentScreen::Methods;
-                needHandoff = true;
-                handoffReturn = 2;
-                state = State::Recruitment;
+                execute([&] {
+                    clearSession(session);
+                    saveRecruitment();
+                    recruitTeam = 1;
+                    recruitScreen = RecruitmentScreen::Methods;
+                    needHandoff = true;
+                    handoffReturn = 2;
+                    state = State::Recruitment;
+                });
             } else if (*choice == 1)
-                state = State::Battle;
+                execute([&] { state = State::Battle; });
             break;
         }
         case State::Load: {
             try {
                 const auto path = selectSave();
                 if (!path) {
-                    state = loadReturn;
+                    execute([&] { state = loadReturn; });
                     break;
                 }
                 if (loadReturn == State::Ready || loadReturn == State::Result) {
                     const auto confirm =
                         ui_.choose({{1, "Заменить текущую партию"}, {0, "Отмена", true, true}});
                     if (!confirm || *confirm == 0) {
-                        state = loadReturn;
+                        execute([&] { state = loadReturn; });
                         break;
                     }
                 }
                 SaveData loaded = SaveService::loadFromFile(*path);
+                Builders drafts;
+                BattleSession restored;
+                auto loadedMode = mode;
                 if (loaded.phase == SavePhase::Recruitment) {
-                    Builders restored;
-                    restored[0] = std::make_unique<ArmyBuilder>(
-                        ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyA, loaded.formations[0]));
-                    restored[1] = std::make_unique<ArmyBuilder>(
-                        ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyB, loaded.formations[1]));
-                    ui_.clearDisplay();
-                    ui_.setStage(ViewStage::Setup);
-                    clearSession(session);
-                    builders = std::move(restored);
-                    draftInitialized = true;
-                    setupBudget = static_cast<std::uint32_t>(loaded.costLimit);
-                    setupSeed = loaded.seed;
-                    setupStep = 2;
-                    state = State::Setup;
+                    drafts[0] = ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyA, loaded.formations[0]);
+                    drafts[1] = ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyB, loaded.formations[1]);
                 } else {
-                    if (loaded.armyA.empty() || loaded.armyB.empty()) {
+                    if (loaded.armyA.empty() || loaded.armyB.empty())
                         throw DataError("сохранение боя должно содержать две стартовые армии");
-                    }
-                    BattleSession restored = BattleReplay::replay(loaded);
-                    if (loaded.phase == SavePhase::Result && !restored.engine->finished()) {
+                    restored = BattleReplay::replay(loaded);
+                    if (loaded.phase == SavePhase::Result && !restored.engine->finished())
                         throw DataError("сохранение результата содержит незавершённый бой");
-                    }
-                    ui_.clearDisplay();
-                    resultShown = false;
-                    ui_.setStage(ViewStage::Setup);
                     if (!restored.engine->finished()) {
+                        ui_.clearDisplay();
+                        resultShown = false;
+                        ui_.setStage(ViewStage::Setup);
                         const auto choice = selectMode();
-                        if (choice && *choice == uiAction::Back) {
-                            state = State::Load;
-                            break;
-                        }
+                        if (choice && *choice == uiAction::Back) break;
                         if (!choice || *choice == 0) {
-                            state = State::Welcome;
+                            execute([&] { state = State::Welcome; });
                             break;
                         }
+                        loadedMode = *choice == 2 ? BattleMode::Manual : BattleMode::Automatic;
                     }
-                    clearSession(session);
-                    session = std::move(restored);
-                    state = session.engine->finished() ? State::Result : State::Battle;
                 }
-                data = std::move(loaded);
-                armyRng.seed(data.seed);
-                logRng.seed(data.seed);
-                resultShown = false;
-                resultSaved = false;
+                loadSelectedParty([&] {
+                    clearSession(session);
+                    static_cast<Party&>(*this) = Party{};
+                    data = std::move(loaded);
+                    armyRng.seed(data.seed);
+                    logRng.seed(data.seed);
+                    mode = loadedMode;
+                    if (data.phase == SavePhase::Recruitment) {
+                        builders = std::move(drafts);
+                        draftInitialized = true;
+                        setupBudget = static_cast<std::uint32_t>(data.costLimit);
+                        setupSeed = data.seed;
+                        setupStep = 2;
+                        state = State::Setup;
+                    } else {
+                        session = std::move(restored);
+                        state = session.engine->finished() ? State::Result : State::Battle;
+                    }
+                });
+                ui_.clearDisplay();
                 ui_.message("Сохранение загружено. Завершено ходов: " + std::to_string(data.turn) + ".");
             } catch (const DataError& error) {
                 pendingMessages.push_back(std::string("Не удалось загрузить сохранение: ") + error.what());
@@ -677,14 +772,25 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
         }
         case State::Battle: {
             ui_.setStage(ViewStage::Battle);
+            if (restoreJournal) {
+                battleHistory.restoreJournal(ui_);
+                restoreJournal = false;
+            }
             const auto outcome = BattleRunner(ui_).run(
                 *session.engine, *session.armyA, *session.armyB, logRng, mode, session.turn,
-                [&](int turn) { checkpoint(SavePhase::Battle, turn); },
-                [&](int turn) { saveByName(SavePhase::Battle, turn); });
+                [&](int turn) { discardRedo(); checkpoint(SavePhase::Battle, turn); },
+                [&](int turn) { saveByName(SavePhase::Battle, turn); }, &battleHistory);
             session.turn = outcome.turn;
             mode = outcome.mode;
+            if (outcome.action == TurnAction::UndoSession || outcome.action == TurnAction::RedoSession)
+                throw ViewSessionHistory{outcome.action == TurnAction::RedoSession};
+            if (outcome.action == TurnAction::Undo) {
+                undoBattleTurn();
+                break;
+            }
             resultShown = outcome.finished;
-            state = outcome.finished ? State::Result : State::Welcome;
+            if (outcome.finished) state = State::Result;
+            else execute([&] { state = State::Welcome; });
             break;
         }
         case State::Result: {
@@ -693,6 +799,10 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                 resultSaved = true;
             }
             ui_.setStage(ViewStage::Result);
+            if (restoreJournal) {
+                battleHistory.restoreJournal(ui_);
+                restoreJournal = false;
+            }
             ui_.setBattleProgress(session.turn, mode);
             if (!resultShown) {
                 ui_.showArmies(*session.armyA, *session.armyB);
@@ -700,22 +810,41 @@ void Menu::run(const std::vector<std::string>& initialMessages) {
                 resultShown = true;
             }
             showPendingMessages();
-            const auto choice =
-                ui_.choose({{1, "Новая партия"}, {2, "Загрузить"}, {0, "В главное меню", true, true}});
+            std::vector<MenuChoice> choices{{1, "Новая партия"}, {2, "Загрузить"}, {0, "В главное меню", true, true}};
+            if (std::get_if<BattleTurnCommand>(battleHistory.previous()))
+                choices.push_back({uiAction::UndoTurn, "Отменить ход"});
+            const auto choice = ui_.choose(choices);
             if (!choice)
                 return;
-            if (*choice == 0) {
-                state = State::Welcome;
+            if (*choice == uiAction::UndoTurn) {
+                undoBattleTurn();
                 break;
             }
-            loadReturn = State::Result;
-            if (*choice == 1)
-                startNewSetup();
-            state = *choice == 1 ? State::Setup : State::Load;
+            execute([&] {
+                if (*choice == 0) state = State::Welcome;
+                else if (*choice == 1) startNewSetup();
+                else openArchive();
+            });
             break;
         }
         case State::Exit:
             return;
         }
+      } catch (const ViewSessionHistory& request) {
+          if (request.redo) redo(session);
+          else undo(session);
+          pendingMessages.clear();
+          ui_.clearDisplay();
+          restoreJournal = state == State::Battle || state == State::Result ||
+                           (state == State::Load && loadReturn == State::Result);
+          if (state == State::Recruitment || state == State::Ready ||
+              state == State::Battle || state == State::Result)
+              checkpoint(data.phase, data.turn);
+      }
     }
+}
+} // namespace
+
+void Menu::run(const std::vector<std::string>& initialMessages) {
+    MenuController(ui_, catalog_, autosavePath_).run(initialMessages);
 }
