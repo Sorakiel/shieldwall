@@ -51,6 +51,10 @@ void validate(const SaveData& data) {
         if (formation != Formation::Column && formation != Formation::Triple && formation != Formation::Wall)
             throw DataError("неизвестное построение");
     }
+    for (auto [turn, formation] : data.reformations) {
+        if (turn < 0 || turn > data.turn || formation < Formation::Column || formation > Formation::Wall)
+            throw DataError("некорректное перестроение");
+    }
     if (data.costLimit <= 0) {
         throw DataError("лимит цены должен быть больше нуля");
     }
@@ -179,6 +183,9 @@ void SaveService::write(const SaveData& data, std::ostream& out) {
     out << "turn;" << data.turn << "\n";
     out << "formations;" << static_cast<int>(data.formations[0]) << ";"
         << static_cast<int>(data.formations[1]) << "\n";
+    out << "changes;" << data.reformations.size() << "\n";
+    for (auto [turn, formation] : data.reformations)
+        out << "formation;" << turn << ";" << static_cast<int>(formation) << "\n";
     writeRecords(out, 0, data.armyA);
     writeRecords(out, 1, data.armyB);
 }
@@ -212,7 +219,7 @@ SaveData SaveService::read(std::istream& in, const std::string& source) {
                             Header + ";N»");
         }
         int version = dataformat::parseInt(head[1], "версия");
-        if (version != 2 && version != SupportedVersion) {
+        if (version < 2 || version > SupportedVersion) {
             throw DataError("версия сохранения " + std::to_string(version) +
                             " не поддерживается, нужна " + std::to_string(SupportedVersion));
         }
@@ -240,6 +247,21 @@ SaveData SaveService::read(std::istream& in, const std::string& source) {
                 int value = dataformat::parseInt(fields[i + 1], "построение");
                 if (value < 0 || value > 2) throw DataError("неизвестное построение");
                 data.formations[i] = static_cast<Formation>(value);
+            }
+        }
+        if (version >= 4) {
+            const auto head = nextFields(reader, "changes;N");
+            expectFields(head, "changes", 2);
+            const int count = dataformat::parseInt(head[1], "число перестроений");
+            if (count < 0) throw DataError("отрицательное число перестроений");
+            for (int i = 0; i < count; ++i) {
+                const auto row = nextFields(reader, "formation;turn;kind");
+                expectFields(row, "formation", 3);
+                const int t = dataformat::parseInt(row[1], "ход перестроения");
+                const int k = dataformat::parseInt(row[2], "построение");
+                if (t < 0 || t > data.turn || k < 0 || k > 2 ||
+                    !data.reformations.emplace(t, static_cast<Formation>(k)).second)
+                    throw DataError("некорректное перестроение");
             }
         }
         data.armyA = readArmy(reader, 0);
