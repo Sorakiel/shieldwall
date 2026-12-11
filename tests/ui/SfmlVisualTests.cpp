@@ -262,6 +262,15 @@ int main(int argc, char** argv) {
             !getButton(UndoSetting).enabled || target.getTexture().copyToImage().getPixel({52, 155}) == fieldColor)
             throw std::runtime_error("Death flash or observer controls missing during playback");
         const auto battleState = s;
+        State reformation = battleState;
+        render("58-reformation-between-turns", reformation);
+        if (getButton(50).enabled || !getButton(51).enabled || !getButton(52).enabled)
+            throw std::runtime_error("Formation controls must allow changes only");
+        reformation.playing = true;
+        reformation.waiting = false;
+        render("59-reformation-during-playback", reformation);
+        if (getButton(50).enabled || getButton(51).enabled || getButton(52).enabled)
+            throw std::runtime_error("Reformation must wait until the turn is complete");
         State grid = battleState;
         grid.battle.armies[0].formation = Formation::Triple;
         grid.battle.armies[1].formation = Formation::Wall;
@@ -294,11 +303,17 @@ int main(int argc, char** argv) {
         selected.battle.armies = selected.recruitment.armies;
         selected.choices.push_back({22, "Отменить правку"});
         selected.choices.push_back({23, "Повторить правку", false});
+        render("54-recruitment-formation", selected);
+        State formationSetup = selected;
+        formationSetup.stage = ViewStage::Setup;
+        formationSetup.recruiting = false;
+        formationSetup.choices.clear();
         for (const auto& option : formationui::Options)
-            selected.choices.push_back({option.action, option.name, option.kind != Formation::Triple});
-        render("54-formation-choice", selected);
-        if (!getButton(50).enabled || getButton(51).enabled || !getButton(52).enabled)
-            throw std::runtime_error("Formation selector does not match the active team's choice");
+            formationSetup.choices.push_back({option.action, option.name});
+        render("54-formation-choice", formationSetup);
+        if (!getButton(50).enabled || !getButton(51).enabled || !getButton(52).enabled)
+            throw std::runtime_error("Shared formation selector must offer all three options");
+        render("54-recruitment-formation", selected);
         if (!getButton(22).enabled || getButton(23).enabled || !getButton(0).enabled)
             throw std::runtime_error("Recruitment history must remain accessible alongside navigation");
         State fortBattle = s;

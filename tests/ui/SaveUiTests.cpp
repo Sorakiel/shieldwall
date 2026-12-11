@@ -132,7 +132,7 @@ public:
 
 void ready(ScriptView& view, std::uint32_t mode = 2) {
     view.numbers = {70, 42};
-    view.actions = {1,mode,1,1,30,1,30};
+    view.actions = {1,mode,1,50, 1,30,1,30};
 }
 void run(ScriptView& view, const UnitCatalog& catalog, const SaveDirectory& dir) {
     ConsoleUI ui(view);
@@ -262,7 +262,7 @@ void testRecruitmentAndResultAutosave(const UnitCatalog& catalog) {
     {
         SaveDirectory dir; ScriptView view;
         view.numbers = {70, 42};
-        view.actions = {1, 2, 1, 2, 1, 0, 0};
+        view.actions = {1, 2, 1, 50, 2, 1, 0, 0};
         run(view, catalog, dir);
         const auto saved = SaveService::loadFromFile(dir.autosave());
         CHECK(saved.phase == SavePhase::Recruitment && saved.turn == 0);
@@ -424,7 +424,7 @@ void testLoadClearsPreviousDisplay(const UnitCatalog& catalog) {
         // Finish current game, then load the other file and confirm replacement.
         view.actions.insert(view.actions.end(), {1, 2, 2, 1, 2});
         if (phase == SavePhase::Recruitment) {
-            view.actions.insert(view.actions.end(), {1, 30, 30, 0, 0});
+            view.actions.insert(view.actions.end(), {1, 50, 30, 30, 0, 0});
         } else {
             // Auto finish old battle, then exit the loaded battle immediately.
             view.actions.push_back(0);
