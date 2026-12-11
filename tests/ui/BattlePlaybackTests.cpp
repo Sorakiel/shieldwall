@@ -1,5 +1,6 @@
 #include "BattlePlayback.h"
 #include "BattleEngine.h"
+#include "Healer.h"
 #include "BattleLog.h"
 #include "BattleMotion.h"
 #include "ArmyUi.h"
@@ -399,6 +400,47 @@ void testExactFrontRanksWithDuplicateNames() {
         }
     }
 }
+
+void testExactAbilityTargetsWithDuplicateNames() {
+    bool buffedSecondTwin = false, healedSecondTwin = false;
+    for (unsigned seed = 0; seed < 40; ++seed) {
+        Army a, b;
+        a.add(std::make_unique<HeavyUnit>("Twin", 100, 5, 0, 1));
+        a.add(std::make_unique<LightUnit>("Helper", 100, 5, 0, 1));
+        a.add(std::make_unique<HeavyUnit>("Twin", 100, 5, 0, 1));
+        a.add(std::make_unique<Healer>("Healer", 100, 5, 8, 6, 0, 1));
+        a.at(2)->takeDamage(15);
+        b.add(std::make_unique<HeavyUnit>("Enemy", 100, 10, 0, 1));
+        BattleSnapshot picture;
+        for (int team = 0; team < 2; ++team) {
+            auto& army = team == 0 ? a : b;
+            for (std::size_t i = 0; i < army.size(); ++i) {
+                const auto* u = army.at(i);
+                picture.armies[team].units.push_back({u->kind(), u->name(), u->hp(),
+                    u->maxHp(), u->cost(), u->meleeAttack(), u->defense()});
+            }
+        }
+        BattleEngine engine(a, b, seed);
+        presentation::Playback playback;
+        for (const auto& e : engine.nextTurn()) {
+            auto step = playback.begin(picture, e);
+            if (e.type == EventType::Buff || e.type == EventType::Heal) {
+                CHECK(e.targetIndex >= 0 && step.target.index == e.targetIndex);
+                if (e.targetIndex == 2) {
+                    buffedSecondTwin |= e.type == EventType::Buff;
+                    healedSecondTwin |= e.type == EventType::Heal;
+                }
+            }
+            playback.commit(picture, step);
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const auto& unit = picture.armies[0].units[i];
+            CHECK(unit.name == a.at(i)->name() && unit.hp == a.at(i)->hp());
+            CHECK(unit.attack == a.at(i)->meleeAttack() && unit.defense == a.at(i)->defense());
+        }
+    }
+    CHECK(buffedSecondTwin && healedSecondTwin);
+}
 } // namespace
 int main() {
     testPlaybackRatesAndScrolling();
@@ -412,6 +454,7 @@ int main() {
     testEquipmentStatsAtImpact();
     testDuplicateNamesAndReplayBoundary();
     testExactFrontRanksWithDuplicateNames();
+    testExactAbilityTargetsWithDuplicateNames();
     std::cout << (failures ? "Presentation tests failed\n" : "Presentation tests passed\n");
     return failures ? 1 : 0;
 }

@@ -23,6 +23,8 @@ namespace {
                 BattleEvent event{ EventType::Buff, turn, team,
                                    result.giver, result.receiver };
                 event.buff = buffName(result.buff);
+                event.actorIndex = static_cast<int>(i);
+                event.targetIndex = result.targetIndex;
                 events.push_back(event);
             }
         }
@@ -58,6 +60,7 @@ namespace {
                                        healer->name(), result.target };
                     event.restored = result.restored;
                     event.actorIndex = static_cast<int>(i);
+                    event.targetIndex = result.targetIndex;
                     events.push_back(event);
                 }
             }

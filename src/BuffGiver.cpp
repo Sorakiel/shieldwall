@@ -45,6 +45,7 @@ BuffGiver::Result BuffGiver::tryGrant(Army& army, std::size_t lightIndex, std::m
     result.giver = giver->name();
     result.receiver = army.at(target)->name();
     result.buff = buff;
+    result.targetIndex = static_cast<int>(target);
     // Самая обёртка: вынули тяжёлого, завернули в бонус, поставили на то же место
     std::unique_ptr<Unit> old = army.replace(target, nullptr);
     army.replace(target, decorate(std::move(old), buff));
