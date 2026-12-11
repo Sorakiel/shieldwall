@@ -60,6 +60,21 @@ inline bool isScreenInstruction(const std::string& text) {
            text.rfind("Бюджет каждой армии:", 0) == 0 ||
            text == "Выберите общий строй для обеих армий.";
 }
+struct FormationTransition {
+    std::array<Formation, 2> from{};
+    std::array<float, 2> offsets{};
+    float elapsed = 0.f;
+    static constexpr float Duration = 1.35f;
+
+    float progress() const { return std::clamp(elapsed / Duration, 0.f, 1.f); }
+    bool advance(float seconds) {
+        elapsed = std::min(Duration, elapsed + std::max(0.f, seconds));
+        return elapsed >= Duration;
+    }
+    bool wasCompact() const {
+        return from[0] != Formation::Column || from[1] != Formation::Column;
+    }
+};
 struct State {
     bool canUndoTurn = false, canRedoTurn = false;
     ViewStage stage = ViewStage::MainMenu;
@@ -82,6 +97,7 @@ struct State {
     std::string prompt, input, error, result;
     NumberInput number;
     std::optional<presentation::Step> effect;
+    std::optional<FormationTransition> reformation;
     std::optional<DragState> drag;
     std::optional<RosterTransition> rosterTransition;
 };
@@ -117,6 +133,7 @@ public:
 private:
     sf::Font body_, display_;
     sf::RenderTarget* target_ = nullptr;
+    sf::RenderStates cardStates_;
     sf::Vector2f mouse_;
     std::vector<Button> buttons_;
     std::vector<RosterCard> rosterCards_;

@@ -8,13 +8,14 @@ inline bool equipmentGlyph(char32_t point) {
 
 // Small vector emoji: available on every platform, including fonts without emoji.
 inline void drawEquipmentGlyph(sf::RenderTarget& target, char32_t point,
-    float x, float y, float size, sf::Color color) {
+    float x, float y, float size, sf::Color color,
+    const sf::RenderStates& states = sf::RenderStates::Default) {
     auto polygon = [&](std::initializer_list<sf::Vector2f> points, sf::Color fill) {
         sf::ConvexShape shape(points.size());
         std::size_t i = 0;
         for (const auto p : points) shape.setPoint(i++, {x + p.x * size, y + p.y * size});
         shape.setFillColor(fill);
-        target.draw(shape);
+        target.draw(shape, states);
     };
     const sf::Color dark(23, 32, 45);
     if (point == U'🛡') {
