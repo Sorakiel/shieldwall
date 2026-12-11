@@ -262,6 +262,26 @@ int main(int argc, char** argv) {
             !getButton(UndoSetting).enabled || target.getTexture().copyToImage().getPixel({52, 155}) == fieldColor)
             throw std::runtime_error("Death flash or observer controls missing during playback");
         const auto battleState = s;
+        State history = battleState;
+        history.sessionUndo = true;
+        history.sessionRedo = true;
+        history.canUndoSetting = true;
+        history.canRedoSetting = true;
+        history.canUndoTurn = true;
+        history.canRedoTurn = true;
+        render("60-battle-history-toolbar", history);
+        const auto transition = getButton(static_cast<int>(uiAction::UndoSession)).bounds;
+        for (int action : {UndoSetting, RedoSetting, Undo, Redo}) {
+            const auto bounds = getButton(action).bounds;
+            if (bounds.position.y != transition.position.y || bounds.size != transition.size)
+                throw std::runtime_error("Battle history must share the navigation toolbar");
+        }
+        for (const auto& option : formationui::Options) {
+            const auto bounds = getButton(static_cast<int>(option.action)).bounds;
+            if (bounds.position.y != getButton(Speed).bounds.position.y ||
+                bounds.size.y != getButton(ToggleHitLog).bounds.size.y)
+                throw std::runtime_error("Formation controls must share the battle settings toolbar");
+        }
         State reformation = battleState;
         render("58-reformation-between-turns", reformation);
         if (getButton(50).enabled || !getButton(51).enabled || !getButton(52).enabled)
@@ -304,6 +324,20 @@ int main(int argc, char** argv) {
         selected.choices.push_back({22, "Отменить правку"});
         selected.choices.push_back({23, "Повторить правку", false});
         render("54-recruitment-formation", selected);
+        const auto cleanRecruitment = target.getTexture().copyToImage();
+        selected.notices = {"Выберите общий строй для обеих армий."};
+        render("61-recruitment-with-redundant-prompt", selected);
+        const auto withPrompt = target.getTexture().copyToImage();
+        if (cleanRecruitment.getPixel({850, 745}) != withPrompt.getPixel({850, 745}) ||
+            cleanRecruitment.getPixel({950, 755}) != withPrompt.getPixel({950, 755}))
+            throw std::runtime_error("Setup prompt leaked into recruitment");
+        for (int action : {22, 23}) {
+            const auto bounds = getButton(action).bounds;
+            if (bounds.position.y != getButton(static_cast<int>(uiAction::UndoSession)).bounds.position.y ||
+                bounds.size != getButton(static_cast<int>(uiAction::UndoSession)).bounds.size)
+                throw std::runtime_error("Recruitment history must share the navigation toolbar");
+        }
+        selected.notices.clear();
         State formationSetup = selected;
         formationSetup.stage = ViewStage::Setup;
         formationSetup.recruiting = false;

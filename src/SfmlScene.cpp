@@ -434,12 +434,10 @@ void Scene::header() {
     label("ТАКТИЧЕСКАЯ ДУЭЛЬ", 81, 58, 9, muted);
 }
 void Scene::notice(const State& s, float x, float y, float width) {
-    if (s.notices.empty())
-        return;
-    const auto& v = s.notices.back();
-    if (contains(v, "Shieldwall —") || contains(v, "Набор армии:") ||
-        contains(v, "Управление ходами:") || contains(v, "Видимость армий при наборе:"))
-        return;
+    const auto visible = std::find_if(s.notices.rbegin(), s.notices.rend(),
+                                      [](const std::string& text) { return !isScreenInstruction(text); });
+    if (visible == s.notices.rend()) return;
+    const auto& v = *visible;
     box(x, y, width, 50, alpha(raised, .85f), 9, border);
     disc(x + 20, y + 24, 3, gold);
     text(fit(v, width - 55, 13), x + 35, y + 14, 13, muted);
@@ -542,6 +540,7 @@ void Scene::actions(const State& s, float x, float y, float width, int columns) 
     columns = std::max(1, std::min(columns, static_cast<int>((width + FooterGap) / step)));
     std::size_t i = 0;
     for (const auto& c : s.choices) {
+        if (c.value == uiAction::UndoTurn && s.stage == ViewStage::Result) continue;
         if (s.recruiting && c.value != 0 && c.value != 30 && c.value != uiAction::ClearArmy &&
             c.value != uiAction::Back) continue;
         button(c.label, x + (i % columns) * step, y + (i / columns) * (FooterHeight + FooterGap),
@@ -553,13 +552,9 @@ void Scene::recruitment(const State& s) {
     const auto& r = s.recruitment;
     const auto color = teamColor(r.activeTeam);
     header();
-    for (const auto& c : s.choices)
-        if (c.value == 22 || c.value == 23)
-            button(c.value == 22 ? "Отменить" : "Повторить",
-                   c.value == 22 ? 1084.f : 1242.f, 801, 148, static_cast<int>(c.value), c.enabled, false, 48);
     label(r.activeTeam == 0 ? "Синяя команда" : "Красная команда", 50, 120, 15, color);
-    label(methodScreen(s) ? "Набор армии" : "Военная академия", 48, 145, 43, paper, true);
-    label("Общий строй: " + std::string(formationui::name(r.armies[r.activeTeam].formation)), 454, 155, 16, muted);
+    label(methodScreen(s) ? "Набор армии" : "Военная академия", 48, 136, 43, paper, true);
+    label("Общий строй: " + std::string(formationui::name(r.armies[r.activeTeam].formation)), 50, 194, 16, muted);
     box(1008, 120, 382, 65, panel, 12, border);
     label("БЮДЖЕТ", 1028, 132, 10, muted);
     {
@@ -947,7 +942,7 @@ void Scene::field(const State& s) {
         label(s.winner == 0   ? "Победа Синих"
               : s.winner == 1 ? "Победа Красных"
                               : "Ничья",
-              460, 24, 34,
+              420, 24, 34,
               s.winner == 0   ? blue
               : s.winner == 1 ? red
                               : gold,
@@ -966,8 +961,6 @@ void Scene::field(const State& s) {
     }
     journal(s);
     if (s.waiting || s.playing) {
-        button("Отменить настройку", 32, 105, 190, UndoSetting, s.canUndoSetting, false, 28);
-        button("Повторить настройку", 230, 105, 196, RedoSetting, s.canRedoSetting, false, 28);
         button(s.hitLog ? "Удары: вкл." : "Удары: выкл.", 1072, 105, 164, ToggleHitLog, true, false, 28);
         button(s.deathAlert ? "Вспышка: вкл." : "Вспышка: выкл.", 1244, 105, 164, ToggleDeathAlert, true, false, 28);
         const float step = FooterButtonWidth + FooterGap;
@@ -977,15 +970,20 @@ void Scene::field(const State& s) {
                true, false, FooterHeight);
         button("Сохранить", 32 + 2 * step, 778, FooterButtonWidth, Save, true, false, FooterHeight);
         button("В главное меню", 32 + 3 * step, 778, FooterButtonWidth, 0, true, false, FooterHeight);
-        button("Отменить действие боя", 32, 840, FooterButtonWidth, Undo, s.waiting && s.canUndoTurn, false, 40);
-        button("Повторить действие боя", 32 + step, 840, FooterButtonWidth, Redo, s.waiting && s.canRedoTurn, false, 40);
-        label("Общий строй", 558, 839, 12, muted);
+        label("Строй", 32, 109, 12, muted);
         for (std::size_t i = 0; i < formationui::Options.size(); ++i) {
             const auto& option = formationui::Options[i];
             const bool current = s.battle.armies[0].formation == option.kind &&
                                  s.battle.armies[1].formation == option.kind;
-            button(option.name, 558.f + i * 276.f, 855, 266, static_cast<int>(option.action),
-                   s.waiting && !s.playing && !current, false, 35);
+            const float x = 92.f + i * 180.f;
+            button(option.name, x, 105, 172, static_cast<int>(option.action),
+                   s.waiting && !s.playing && !current, false, 28);
+            if (current) {
+                box(x, 105, 172, 28, sf::Color(35, 43, 46), 8, gold);
+                box(x + 3, 108, 166, 22, sf::Color(42, 48, 46), 5, alpha(gold, .25f));
+                const auto caption = fit(option.name, 154, 14);
+                text(caption, x + (172 - textWidth(caption, 14)) / 2, 109, 14, paper);
+            }
         }
         label("Скорость", 643, 109, 12, muted);
         const int speedActions[] = {SpeedHalf, Speed, Speed2};
@@ -1294,9 +1292,40 @@ void Scene::draw(sf::RenderTarget& target, const State& s, sf::Vector2f mouse) {
     clip_.reset();
     background(s);
     const auto navigation = [&] {
-        if (!s.sessionUndo && !s.sessionRedo) return;
-        button("Отменить переход", 966, 26, 210, static_cast<int>(uiAction::UndoSession), s.sessionUndo, false, 42);
-        button("Повторить переход", 1188, 26, 210, static_cast<int>(uiAction::RedoSession), s.sessionRedo, false, 42);
+        constexpr float groupWidth = 344.f, buttonWidth = 166.f, gap = 12.f;
+        const auto historyPair = [&](const char* title, float x, int undo, int redo, bool canUndo, bool canRedo) {
+            label(title, x, 13, 12, muted);
+            button("Отменить", x, 36, buttonWidth, undo, canUndo, false, 42);
+            button("Повторить", x + buttonWidth + gap, 36, buttonWidth, redo, canRedo, false, 42);
+        };
+        const float transitionX = 1408.f - groupWidth;
+        if (s.sessionUndo || s.sessionRedo)
+            historyPair("Переходы", transitionX, static_cast<int>(uiAction::UndoSession),
+                        static_cast<int>(uiAction::RedoSession), s.sessionUndo, s.sessionRedo);
+
+        if (s.waiting || s.playing) {
+            historyPair("Настройки боя", transitionX - 2 * (groupWidth + 16), UndoSetting, RedoSetting,
+                        s.canUndoSetting, s.canRedoSetting);
+            historyPair("Действия боя", transitionX - groupWidth - 16, Undo, Redo,
+                        s.waiting && !s.playing && s.canUndoTurn, s.waiting && !s.playing && s.canRedoTurn);
+        } else if (s.recruiting) {
+            const auto choice = [&](std::uint32_t action) {
+                return std::any_of(s.choices.begin(), s.choices.end(), [=](const MenuChoice& c) {
+                    return c.value == action && c.enabled;
+                });
+            };
+            if (std::any_of(s.choices.begin(), s.choices.end(),
+                            [](const MenuChoice& c) { return c.value == 22 || c.value == 23; }))
+                historyPair("Набор армии", transitionX - groupWidth - 16, 22, 23, choice(22), choice(23));
+        } else if (s.stage == ViewStage::Result) {
+            const auto undo = std::find_if(s.choices.begin(), s.choices.end(),
+                [](const MenuChoice& c) { return c.value == uiAction::UndoTurn; });
+            if (undo != s.choices.end()) {
+                label("Действия боя", transitionX - 180, 13, 12, muted);
+                button("Отменить ход", transitionX - 180, 36, buttonWidth,
+                       static_cast<int>(undo->value), undo->enabled, false, 42);
+            }
+        }
     };
     if (s.handoff >= 0) {
         header();

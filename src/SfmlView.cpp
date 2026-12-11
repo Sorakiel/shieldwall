@@ -110,9 +110,7 @@ struct SfmlView::Impl {
         append(text, team);
     }
     void notice(const std::string& text) {
-        if (text.rfind("Набор армии:", 0) == 0 || text.rfind("Управление ходами:", 0) == 0 ||
-            text.rfind("Видимость армий при наборе:", 0) == 0 ||
-            text.rfind("Бюджет каждой армии:", 0) == 0)
+        if (sfmlui::isScreenInstruction(text))
             return;
         state.notices.push_back(text);
         if (state.notices.size() > 4)
