@@ -69,10 +69,10 @@ RecruitmentSnapshot recruitmentFrame(const Builders& builders, const MilitaryAca
     for (int index = 0; index < 2; ++index) {
         auto& army = frame.armies[index];
         army.name = EventFormatter::teamName(index);
+        army.formation = builders[index]->formation();
         if (privateInput && index != team)
             continue;
         army.totalCost = builders[index]->spent();
-        army.formation = builders[index]->formation();
         for (const auto& record : builders[index]->units()) {
             army.units.push_back(
                 {record.spec.kind, record.name, unitui::startingHp(record.spec.kind, record.spec.maxHp),
@@ -142,6 +142,7 @@ struct Party {
     State state = State::Welcome;
     State loadReturn = State::Welcome;
     bool resultSaved = false;
+    Formation setupFormation = Formation::Column;
     int setupStep = 0, recruitTeam = 0, handoffReturn = -1;
     std::uint32_t setupBudget = 120, setupSeed = 42;
     bool needHandoff = true, draftInitialized = false;
@@ -373,7 +374,7 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
     };
     auto saveRecruitment = [&] {
         discardRedo();
-        data.formations = {builders[0]->formation(), builders[1]->formation()};
+        data.setStartingFormation(setupFormation);
         data.armyA = builders[0]->units();
         data.armyB = builders[1]->units();
         checkpoint(SavePhase::Recruitment, 0);
@@ -396,6 +397,15 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
                                         {0, "В главное меню"}});
         return choice;
     };
+    auto selectFormation = [&] {
+        ui_.message("Выберите общий строй для обеих армий.");
+        std::vector<MenuChoice> choices;
+        for (const auto& option : formationui::Options)
+            choices.push_back({option.action, option.name});
+        choices.push_back({uiAction::Back, "Назад", true, true});
+        choices.push_back({0, "В главное меню"});
+        return ui_.choose(choices);
+    };
     auto generateDraft = [&] {
         const auto factory = makeArmyFactory(generatedAlgorithm, catalog_);
         Army generated = factory->createArmy(data.costLimit, armyRng);
@@ -408,7 +418,7 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
         session.armyA = std::make_unique<Army>(builders[0]->build());
         session.armyB = std::make_unique<Army>(builders[1]->build());
         session.engine = std::make_unique<BattleEngine>(*session.armyA, *session.armyB, data.seed);
-        data.formations = {builders[0]->formation(), builders[1]->formation()};
+        data.setStartingFormation(setupFormation);
         data.armyA = builders[0]->units();
         data.armyB = builders[1]->units();
         checkpoint(SavePhase::Battle, 0);
@@ -442,13 +452,13 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
             armyRng.seed(setupSeed);
             logRng.seed(setupSeed);
         }
-        if (changedBudget) {
+        if (changedBudget || setupFormation != data.formations[0] || setupFormation != data.formations[1]) {
             for (auto& builder : builders) {
                 const auto records = builder && builder->spent() <= static_cast<int>(setupBudget)
                                          ? builder->units()
                                          : std::vector<UnitRecord>{};
                 builder = ArmyBuilder::restore(catalog_, static_cast<int>(setupBudget), records,
-                                         builder ? builder->formation() : Formation::Column);
+                                         setupFormation);
             }
         }
         data.costLimit = static_cast<int>(setupBudget);
@@ -499,15 +509,19 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
                         }
                     });
                 } else {
-                    const auto choice = setupStep == 2 ? selectMode() : selectInput();
+                    const auto choice = setupStep == 2 ? selectMode() : setupStep == 3 ? selectInput() : selectFormation();
                     execute([&] {
                         if (!choice || *choice == 0) state = State::Welcome;
                         else if (*choice == uiAction::Back) --setupStep;
                         else if (setupStep == 2) {
                             mode = *choice == 2 ? BattleMode::Manual : BattleMode::Automatic;
                             ++setupStep;
-                        } else {
+                        } else if (setupStep == 3) {
                             privateInput = *choice == 2;
+                            ++setupStep;
+                        } else {
+                            for (const auto& option : formationui::Options)
+                                if (option.action == *choice) setupFormation = option.kind;
                             finishSetup();
                         }
                     });
@@ -531,7 +545,7 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
                     execute([&] {
                         needHandoff = false;
                         if (handoffReturn < 0) {
-                            setupStep = 3;
+                            setupStep = 4;
                             state = State::Setup;
                         } else if (handoffReturn == 2)
                             enterReady();
@@ -566,8 +580,6 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
             choices.push_back({0, "В главное меню"});
             choices.push_back({22, "Отменить изменение", builders[team]->canUndo()});
             choices.push_back({23, "Повторить изменение", builders[team]->canRedo()});
-            for (const auto& option : formationui::Options)
-                choices.push_back({option.action, option.name, option.kind != builders[team]->formation()});
             const auto choice = ui_.choose(choices);
             if (!choice)
                 return;
@@ -584,7 +596,7 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
                         needHandoff = true;
                         handoffReturn = 1;
                     } else {
-                        setupStep = 3;
+                        setupStep = 4;
                         state = State::Setup;
                     }
                 });
@@ -593,13 +605,6 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
             if (*choice == 22 || *choice == 23) {
                 if (*choice == 22) builders[team]->undo();
                 else builders[team]->redo();
-                saveRecruitment();
-                break;
-            }
-            const auto formation = std::find_if(formationui::Options.begin(), formationui::Options.end(),
-                [&](const auto& option) { return option.action == *choice; });
-            if (formation != formationui::Options.end()) {
-                builders[team]->setFormation(formation->kind);
                 saveRecruitment();
                 break;
             }
@@ -720,7 +725,7 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
                 auto loadedMode = mode;
                 if (loaded.phase == SavePhase::Recruitment) {
                     drafts[0] = ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyA, loaded.formations[0]);
-                    drafts[1] = ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyB, loaded.formations[1]);
+                    drafts[1] = ArmyBuilder::restore(catalog_, loaded.costLimit, loaded.armyB, loaded.formations[0]);
                 } else {
                     if (loaded.armyA.empty() || loaded.armyB.empty())
                         throw DataError("сохранение боя должно содержать две стартовые армии");
@@ -752,10 +757,16 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
                         draftInitialized = true;
                         setupBudget = static_cast<std::uint32_t>(data.costLimit);
                         setupSeed = data.seed;
+                        setupFormation = data.formations[0];
                         setupStep = 2;
                         state = State::Setup;
                     } else {
                         session = std::move(restored);
+                        if (!session.engine->finished() && session.armyA->formation() != session.armyB->formation()) {
+                            SharedFormationCommand normalize(session, data, session.armyA->formation());
+                            normalize.execute(session, data);
+                            checkpoint(SavePhase::Battle, session.turn);
+                        }
                         state = session.engine->finished() ? State::Result : State::Battle;
                     }
                 });
@@ -779,7 +790,7 @@ void MenuController::run(const std::vector<std::string>& initialMessages) {
             const auto outcome = BattleRunner(ui_).run(
                 *session.engine, *session.armyA, *session.armyB, logRng, mode, session.turn,
                 [&](int turn) { discardRedo(); checkpoint(SavePhase::Battle, turn); },
-                [&](int turn) { saveByName(SavePhase::Battle, turn); }, &battleHistory);
+                [&](int turn) { saveByName(SavePhase::Battle, turn); }, &battleHistory, &session, &data);
             session.turn = outcome.turn;
             mode = outcome.mode;
             if (outcome.action == TurnAction::UndoSession || outcome.action == TurnAction::RedoSession)

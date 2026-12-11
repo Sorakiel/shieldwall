@@ -33,7 +33,7 @@ inline bool visibleBattleEvent(EventType type) {
 }
 
 enum class BattleMode { Automatic, Manual };
-enum class TurnAction { Next, Automatic, Manual, Exit, Save, Undo, Redo, UndoSession, RedoSession };
+enum class TurnAction { Next, Automatic, Manual, Exit, Save, Undo, Redo, UndoSession, RedoSession, Column, Triple, Wall };
 using PlaybackHandler = std::function<bool(TurnAction)>;
 struct BattleJournalEntry {
     int turn, team;
