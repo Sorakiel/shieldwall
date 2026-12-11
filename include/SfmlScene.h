@@ -51,6 +51,15 @@ struct Button {
     int action;
     bool enabled;
 };
+// These prompts belong to the console flow; SFML supplies its own screen text.
+inline bool isScreenInstruction(const std::string& text) {
+    return text.rfind("Shieldwall —", 0) == 0 ||
+           text.rfind("Набор армии:", 0) == 0 ||
+           text.rfind("Управление ходами:", 0) == 0 ||
+           text.rfind("Видимость армий при наборе:", 0) == 0 ||
+           text.rfind("Бюджет каждой армии:", 0) == 0 ||
+           text == "Выберите общий строй для обеих армий.";
+}
 struct State {
     bool canUndoTurn = false, canRedoTurn = false;
     ViewStage stage = ViewStage::MainMenu;
