@@ -183,9 +183,15 @@ public:
             step.previousIndices = cleanup(frame, event.turn).previousIndices;
         }
         const auto& own = frame.armies[team];
-        const bool frontMiss = event.type == EventType::Miss && !meleeDone_[team] &&
-                               !own.units.empty() && own.units.front().name == event.actor &&
-                               defeated(own.units.front());
+        const auto exactIndex = [](const ArmySnapshot& army, int index, const std::string& name) {
+            return index >= 0 && static_cast<std::size_t>(index) < army.units.size() &&
+                army.units[static_cast<std::size_t>(index)].name == name;
+        };
+        const bool exactActor = exactIndex(own, event.actorIndex, event.actor);
+        const bool frontMiss = event.type == EventType::Miss && (exactActor
+            ? defeated(own.units[static_cast<std::size_t>(event.actorIndex)])
+            : !meleeDone_[team] && !own.units.empty() && own.units.front().name == event.actor &&
+                defeated(own.units.front()));
         const bool shot = event.type == EventType::Shot || event.type == EventType::OutOfRange ||
                           (event.type == EventType::Miss && !frontMiss);
         const bool cast = event.type == EventType::Heal || event.type == EventType::Clone ||
@@ -194,9 +200,9 @@ public:
         const auto actingKind = shot ? std::optional<UnitKind>(UnitKind::Archer)
                               : event.type == EventType::Heal ? std::optional<UnitKind>(UnitKind::Healer)
                               : cast ? std::optional<UnitKind>(UnitKind::Mage) : std::nullopt;
-        int actor = find(frame.armies[team], event.actor, start,
+        int actor = exactActor ? event.actorIndex : find(frame.armies[team], event.actor, start,
                          event.type == EventType::Death ? 0 : -1, actingKind);
-        if (event.type == EventType::Death && lastHit_[team].valid()) {
+        if (!exactActor && event.type == EventType::Death && lastHit_[team].valid()) {
             const auto i = static_cast<std::size_t>(lastHit_[team].index);
             if (i < frame.armies[team].units.size() && frame.armies[team].units[i].name == event.actor)
                 actor = lastHit_[team].index;
@@ -212,7 +218,9 @@ public:
         const int targetTeam = enemy ? 1 - team : team;
         // Events identify units by copied names, not object addresses. Health helps
         // distinguish same-name targets; the authoritative next frame always wins.
-        step.target = {targetTeam, find(frame.armies[targetTeam], event.target, 0,
+        const auto& targetArmy = frame.armies[targetTeam];
+        step.target = {targetTeam, exactIndex(targetArmy, event.targetIndex, event.target)
+            ? event.targetIndex : find(targetArmy, event.target, 0,
                                         enemy ? event.hpLeft + event.damage : -1)};
         if (event.type == EventType::Clone) {
             const auto data = cloneData(event);
@@ -224,7 +232,8 @@ public:
                 int matches = 0, selected = -1;
                 for (std::size_t i = 0; i < own.units.size(); ++i) {
                     const auto& unit = own.units[i];
-                    if (range > 0 && std::abs(static_cast<int>(i) - actor) > range) continue;
+                    if (range > 0 && FormationStrategy::forKind(own.formation).distance(i, actor, own.units.size())
+                                       > static_cast<std::size_t>(range)) continue;
                     if (unit.name != event.target || defeated(unit) ||
                         (unit.kind != UnitKind::Light && unit.kind != UnitKind::Archer)) continue;
                     ++matches;

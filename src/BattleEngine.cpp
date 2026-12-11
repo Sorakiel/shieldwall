@@ -40,6 +40,8 @@ namespace {
                     BattleEvent event{ result.success ? EventType::Clone : EventType::CloneFailed,
                                        turn, team, mage->name(), result.target };
                     event.sourceIndex = result.sourceIndex;
+                    event.actorIndex = static_cast<int>(i);
+                    event.targetIndex = result.sourceIndex;
                     if (result.success) {
                         event.cloneName = result.cloneName;
                         event.cloneHp = result.cloneHp;
@@ -55,6 +57,7 @@ namespace {
                     BattleEvent event{ EventType::Heal, turn, team,
                                        healer->name(), result.target };
                     event.restored = result.restored;
+                    event.actorIndex = static_cast<int>(i);
                     events.push_back(event);
                 }
             }
@@ -93,6 +96,7 @@ namespace {
             if (actor->kind() == UnitKind::GulyayGorod) continue;
             if (!actor->isAlive()) {
                 events.push_back({ EventType::Miss, turn, attackerTeam, actor->name() });
+                events.back().actorIndex = static_cast<int>(i);
                 continue;
             }
             if (!attacker.facesEnemy(i, &defender)) continue;
@@ -101,8 +105,12 @@ namespace {
             const int dmg = applyHit(*target, actor->meleeAttack());
             events.push_back({ EventType::Melee, turn, attackerTeam,
                               actor->name(), target->name(), dmg, hpLeftOf(target) });
-            if (!target->isAlive())
+            events.back().actorIndex = static_cast<int>(i);
+            events.back().targetIndex = static_cast<int>(i);
+            if (!target->isAlive()) {
                 events.push_back({ EventType::Death, turn, 1 - attackerTeam, target->name() });
+                events.back().actorIndex = static_cast<int>(i);
+            }
         }
     }
 
@@ -121,6 +129,7 @@ namespace {
             if (archer->range() < 1 || shooter.row(i) + 1 > static_cast<std::size_t>(archer->range())) {
                 events.push_back({ EventType::OutOfRange, turn, shooterTeam,
                                   unit->name(), "", 0, 0 });
+                events.back().actorIndex = static_cast<int>(i);
                 continue;
             }
 
@@ -128,6 +137,7 @@ namespace {
             if (pick < 0) {
                 events.push_back({ EventType::Miss, turn, shooterTeam,
                                   unit->name(), "", 0, 0 });
+                events.back().actorIndex = static_cast<int>(i);
                 continue;
             }
 
@@ -135,9 +145,12 @@ namespace {
             const int dmg = applyHit(*tgt, archer->rangedAttack());
             events.push_back({ EventType::Shot, turn, shooterTeam,
                               unit->name(), tgt->name(), dmg, hpLeftOf(tgt) });
+            events.back().actorIndex = static_cast<int>(i);
+            events.back().targetIndex = pick;
             if (!tgt->isAlive()) {
                 events.push_back({ EventType::Death, turn, 1 - shooterTeam,
                                   tgt->name(), "", 0, 0 });
+                events.back().actorIndex = pick;
             }
         }
     }

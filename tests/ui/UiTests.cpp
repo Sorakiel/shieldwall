@@ -12,6 +12,7 @@
 #include "Menu.h"
 #include "ConsoleUI.h"
 #include "BattlePlayback.h"
+#include "GulyayGorodAdapter.h"
 
 namespace {
 
@@ -97,7 +98,7 @@ namespace {
 
     void testMenu() {
         const auto catalog = UnitCatalog::loadFromFile("data/units.txt");
-        const std::string script = "1\n9\n40\n42\n1\n1\n1\n99\n7\n1\n7\n1\n0\n0\n";
+        const std::string script = "1\n9\n40\n42\n1\n1\n1\n1\n99\n7\n1\n7\n1\n0\n0\n";
         const std::string first = menuOutput(script, catalog);
         CHECK(first == menuOutput(script, catalog));
         CHECK(contains(first, "Введите целое число от 10"));
@@ -111,9 +112,9 @@ namespace {
         for (const std::string scriptBeforeBattle : {"", "1\n10\n", "1\n10\n42\n1\n1\n", "1\n10\n42\n1\n1\n1\n1\n0\n"}) {
             CHECK(!contains(menuOutput(scriptBeforeBattle, catalog), "Ход завершён"));
         }
-        const std::string regenerated = menuOutput("1\n40\n0\n1\n1\n1\n1\n7\n1\n1\n7\n1\n0\n0\n", catalog);
+        const std::string regenerated = menuOutput("1\n40\n0\n1\n1\n1\n1\n1\n7\n1\n1\n7\n1\n0\n0\n", catalog);
         CHECK(contains(regenerated, "Итог: победили"));
-        const std::string reset = menuOutput("1\n40\n42\n1\n1\n1\n7\n1\n7\n1\n1\n10\n0\n1\n1\n1\n7\n1\n7\n1\n0\n0\n",catalog);
+        const std::string reset = menuOutput("1\n40\n42\n1\n1\n1\n1\n7\n1\n7\n1\n1\n10\n0\n1\n1\n1\n1\n7\n1\n7\n1\n0\n0\n",catalog);
         const auto result = reset.find("Итог: победили");
         CHECK(result != std::string::npos);
         CHECK(reset.find("Итог: победили", result + 1) != std::string::npos);
@@ -306,7 +307,7 @@ namespace {
     void testMenuSendsExplicitStagesToView() {
         RecordingView view;
         view.numbers = { 40, 42 };
-        view.actions = {1,1,1,1,30,1,30,1,0,0};
+        view.actions = {1,1,1,50, 1,30,1,30,1,0,0};
         ConsoleUI ui(view);
         const auto catalog = UnitCatalog::loadFromFile("data/units.txt");
         Menu(ui, catalog, "build/ui-menu-tests/autosave.txt").run();
@@ -340,6 +341,70 @@ namespace {
         CHECK(contains(output.str(), "Павший"));
         for (const auto& event : events) EventFormatter::format(event, expected, false);
         CHECK(phrases() == expected());
+    }
+
+    void testObserverOptionsAndAbsorbedHits() {
+        std::istringstream input("l\nf\n[\n\n]\n\nf\n\n");
+        std::ostringstream output;
+        ConsoleUI ui(input, output);
+        std::mt19937 rng(7);
+        Army blue, red;
+        blue.add(std::make_unique<LightUnit>("Боец", 4, 2, 0, 10));
+        red.add(std::make_unique<GulyayGorodAdapter>("Укрепление", 42));
+        ui.showArmies(blue, red);
+        CHECK(ui.waitForTurn(BattleMode::Manual) == TurnAction::Next);
+        output.str("");
+        const int durability = red.front()->hp();
+        red.front()->takeDamage(1);
+        CHECK(durability == red.front()->hp());
+        ui.showEvents({{EventType::Melee, 1, 0, "Боец", "Укрепление", 0, durability}}, rng);
+        CHECK(contains(output.str(), "Удар по «Укрепление»: сила 1, здоровье " +
+              std::to_string(durability) + " → " + std::to_string(durability)));
+        CHECK(!contains(output.str(), "\a"));
+
+        CHECK(ui.waitForTurn(BattleMode::Manual) == TurnAction::Next); // redo the sound option
+        output.str("");
+        blue.front()->takeDamage(12);
+        blue.removeDead(); // observer delivery must not dereference this fighter again
+        const BattleEvent lethal{EventType::Shot, 2, 1, "Стрелок", "Боец", 4, 0};
+        ui.showEvents({lethal}, rng);
+        CHECK(contains(output.str(), "сила 12, здоровье 4 → 0"));
+        CHECK(contains(output.str(), "\a"));
+        CHECK(ui.waitForTurn(BattleMode::Manual) == TurnAction::Next);
+        output.str("");
+        ui.showEvents({lethal}, rng); // replaying an event alone is not a second hit
+        CHECK(!contains(output.str(), "Удар по «") && !contains(output.str(), "\a"));
+    }
+
+    void testNewCloneHitBeforeTheNextSnapshot() {
+        bool shotClone = false;
+        for (unsigned seed = 0; seed < 100 && !shotClone; ++seed) {
+            std::istringstream input("l\nf\n\n");
+            std::ostringstream output;
+            ConsoleUI ui(input, output);
+            Army blue, red;
+            blue.add(std::make_unique<LightUnit>("Передний", 30, 2, 0, 10));
+            blue.add(std::make_unique<Archer>("Стрелок", 16, 1, 50, 20, 0, 18));
+            red.add(std::make_unique<LightUnit>("Копируемый", 20, 1, 0, 10));
+            red.add(std::make_unique<Mage>("Маг", 14, 1, 100, 4, 0, 25));
+            ui.showArmies(blue, red);
+            CHECK(ui.waitForTurn(BattleMode::Manual) == TurnAction::Next);
+            BattleEngine engine(blue, red, seed);
+            const auto turn = engine.nextTurn();
+            const auto shot = std::find_if(turn.begin(), turn.end(), [](const auto& event) {
+                return event.type == EventType::Shot && event.target == "Копируемый [Клон 1]";
+            });
+            if (shot == turn.end()) continue;
+            shotClone = true;
+            output.str("");
+            std::mt19937 rng(5);
+            ui.showEvents(turn, rng);
+            const auto text = output.str();
+            const std::string label = "Удар по «Копируемый [Клон 1]»";
+            CHECK(contains(text, label) && text.find(label) == text.rfind(label));
+            CHECK(std::count(text.begin(), text.end(), '\a') == 1);
+        }
+        CHECK(shotClone);
     }
 
     void testQuietEventsAndCloneJournal() {
@@ -377,6 +442,8 @@ namespace {
 }  // namespace
 
 int main() {
+    testNewCloneHitBeforeTheNextSnapshot();
+    testObserverOptionsAndAbsorbedHits();
     testQuietEventsAndCloneJournal();
     testArcherMissAfterTargetDeathIsQuiet();
     testFormatter();

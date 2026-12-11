@@ -15,6 +15,8 @@ inline constexpr float Width = 1440.f, Height = 900.f;
 inline constexpr int Next = 100, Auto = 101, Submit = 102, Save = 103, Cancel = 104, Speed = 105, Pause = 106,
                      Speed2 = 107, SpeedHalf = 109;
 inline constexpr int RemoveBase = 1000;
+inline constexpr int Undo = 110, Redo = 111;
+inline constexpr int ToggleHitLog = 116, ToggleDeathAlert = 117, UndoSetting = 118, RedoSetting = 119;
 inline constexpr float FooterButtonWidth = 246.f, FooterGap = 12.f, FooterHeight = 52.f;
 inline constexpr sf::Vector2f RosterCardSize{139.f, 140.f};
 inline constexpr std::size_t RosterUnits = 9;
@@ -41,7 +43,6 @@ struct RosterTransition {
     float progress = 0;
     std::optional<sf::Vector2f> drop;
 };
-inline constexpr std::size_t PageUnits = 5;
 inline constexpr unsigned LogSize = 14;
 inline constexpr int LogLines = 23;
 inline constexpr float LogWidth = 288.f;
@@ -50,7 +51,32 @@ struct Button {
     int action;
     bool enabled;
 };
+// These prompts belong to the console flow; SFML supplies its own screen text.
+inline bool isScreenInstruction(const std::string& text) {
+    return text.rfind("Shieldwall —", 0) == 0 ||
+           text.rfind("Набор армии:", 0) == 0 ||
+           text.rfind("Управление ходами:", 0) == 0 ||
+           text.rfind("Видимость армий при наборе:", 0) == 0 ||
+           text.rfind("Бюджет каждой армии:", 0) == 0 ||
+           text == "Выберите общий строй для обеих армий.";
+}
+struct FormationTransition {
+    std::array<Formation, 2> from{};
+    std::array<float, 2> offsets{};
+    float elapsed = 0.f;
+    static constexpr float Duration = 1.35f;
+
+    float progress() const { return std::clamp(elapsed / Duration, 0.f, 1.f); }
+    bool advance(float seconds) {
+        elapsed = std::min(Duration, elapsed + std::max(0.f, seconds));
+        return elapsed >= Duration;
+    }
+    bool wasCompact() const {
+        return from[0] != Formation::Column || from[1] != Formation::Column;
+    }
+};
 struct State {
+    bool canUndoTurn = false, canRedoTurn = false;
     ViewStage stage = ViewStage::MainMenu;
     BattleSnapshot battle;
     RecruitmentSnapshot recruitment;
@@ -64,10 +90,14 @@ struct State {
     bool enteringNumber = false, enteringText = false, selectAll = false;
     NumberCancel numberCancel = NumberCancel::MainMenu;
     int handoff = -1, turn = 0, winner = -1, logOffset = 0;
+    bool sessionUndo = false, sessionRedo = false;
     float speed = 1.f, ambience = 0.f;
+    bool hitLog = false, deathAlert = false, canUndoSetting = false, canRedoSetting = false;
+    float deathFlash = 0.f;
     std::string prompt, input, error, result;
     NumberInput number;
     std::optional<presentation::Step> effect;
+    std::optional<FormationTransition> reformation;
     std::optional<DragState> drag;
     std::optional<RosterTransition> rosterTransition;
 };
@@ -103,6 +133,7 @@ public:
 private:
     sf::Font body_, display_;
     sf::RenderTarget* target_ = nullptr;
+    sf::RenderStates cardStates_;
     sf::Vector2f mouse_;
     std::vector<Button> buttons_;
     std::vector<RosterCard> rosterCards_;

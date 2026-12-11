@@ -1,4 +1,5 @@
 #include "BattlePlayback.h"
+#include "BattleEngine.h"
 #include "BattleLog.h"
 #include "BattleMotion.h"
 #include "ArmyUi.h"
@@ -364,6 +365,40 @@ void testQuietCastKeepsCasterOrder() {
     playback.commit(s, step);
     CHECK(s.armies[0].units[2].kind == UnitKind::Light && s.armies[0].clonesCreated == 1);
 }
+
+void testExactFrontRanksWithDuplicateNames() {
+    // The engine and SFML playback must agree even when every name and HP match.
+    for (const auto formation : {Formation::Triple, Formation::Wall}) {
+        Army a, b;
+        a.setFormation(formation);
+        b.setFormation(formation);
+        BattleSnapshot picture;
+        for (int team = 0; team < 2; ++team) {
+            auto& army = team == 0 ? a : b;
+            picture.armies[team].formation = formation;
+            for (int i = 0; i < 5; ++i) {
+                army.add(std::make_unique<HeavyUnit>("Same", 100, 5, 0, 1));
+                picture.armies[team].units.push_back({UnitKind::Heavy, "Same", 100, 100, 1, 5});
+            }
+        }
+        BattleEngine engine(a, b, 0);
+        presentation::Playback playback;
+        const auto events = engine.nextTurn();
+        for (const auto& event : events) {
+            auto step = playback.begin(picture, event);
+            if (event.type == EventType::Melee) {
+                CHECK(step.actor.index == event.actorIndex);
+                CHECK(step.target.index == event.targetIndex);
+            }
+            playback.commit(picture, step);
+        }
+        for (int team = 0; team < 2; ++team) {
+            auto& army = team == 0 ? a : b;
+            for (std::size_t i = 0; i < army.size(); ++i)
+                CHECK(picture.armies[team].units[i].hp == army.at(i)->hp());
+        }
+    }
+}
 } // namespace
 int main() {
     testPlaybackRatesAndScrolling();
@@ -376,6 +411,7 @@ int main() {
     testEffectsChangeOnlySnapshots();
     testEquipmentStatsAtImpact();
     testDuplicateNamesAndReplayBoundary();
+    testExactFrontRanksWithDuplicateNames();
     std::cout << (failures ? "Presentation tests failed\n" : "Presentation tests passed\n");
     return failures ? 1 : 0;
 }

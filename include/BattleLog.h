@@ -49,6 +49,7 @@ inline std::pair<std::string, std::string> unitLabel(std::string name) {
 struct Line {
     std::u32string text;
     int team = -1;
+    int turn = -1;
 };
 
 class Log {
@@ -56,14 +57,18 @@ public:
     std::deque<Line> lines;
     int lastTurn = -1;
     void clear() { lines.clear(); lastTurn = -1; }
+    void rewind(int turn) {
+        while (!lines.empty() && lines.back().turn > turn) lines.pop_back();
+        lastTurn = lines.empty() ? -1 : lines.back().turn;
+    }
 
     template<class Width>
     std::size_t startTurn(int turn, Width width, float limit) {
         if (lastTurn == turn) return 0;
+        lastTurn = turn;
         std::size_t added = lines.empty() ? 0 : append(U"\n", -1, width, limit);
         const auto digits = std::to_string(turn);
         added += append(U"Ход " + std::u32string(digits.begin(), digits.end()), -1, width, limit);
-        lastTurn = turn;
         return added;
     }
 
@@ -72,7 +77,7 @@ public:
         std::size_t added = 0;
         std::u32string line;
         auto flush = [&] {
-            lines.push_back({line, team});
+            lines.push_back({line, team, lastTurn});
             if (lines.size() > 5000) lines.pop_front();
             ++added;
             line.clear();

@@ -46,7 +46,8 @@ namespace {
             if (x.type != y.type || x.turn != y.turn || x.team != y.team ||
                 x.actor != y.actor || x.target != y.target || x.damage != y.damage ||
                 x.hpLeft != y.hpLeft || x.restored != y.restored || x.buff != y.buff ||
-                x.sourceIndex != y.sourceIndex || x.cloneName != y.cloneName || x.cloneHp != y.cloneHp) return false;
+                x.sourceIndex != y.sourceIndex || x.cloneName != y.cloneName || x.cloneHp != y.cloneHp ||
+                x.actorIndex != y.actorIndex || x.targetIndex != y.targetIndex) return false;
         }
         return true;
     }
@@ -264,6 +265,38 @@ namespace {
     }
 
     void testFormationCombat() {
+        // Both armies must attack once with EVERY living fighter facing an enemy.
+        for (const auto formation : {Formation::Column, Formation::Triple, Formation::Wall}) {
+            Army left, right;
+            left.setFormation(formation);
+            right.setFormation(formation);
+            for (int i = 0; i < 5; ++i) {
+                left.add(std::make_unique<HeavyUnit>("Same", 100, 5, 0, 1));
+                right.add(std::make_unique<HeavyUnit>("Same", 100, 5, 0, 1));
+            }
+            BattleEngine allFront(left, right, 0);
+            const auto beforeTurn = state(left) + state(right);
+            const auto turn = allFront.nextTurn();
+            const auto active = left.frontSize();
+            CHECK(count(turn, EventType::Melee, 0) == static_cast<int>(active));
+            CHECK(count(turn, EventType::Melee, 1) == static_cast<int>(active));
+            for (std::size_t i = 0; i < 5; ++i) {
+                CHECK(left.at(i)->hp() == (i < active ? 95 : 100));
+                CHECK(right.at(i)->hp() == (i < active ? 95 : 100));
+            }
+            for (int team = 0; team < 2; ++team) {
+                std::vector<int> positions;
+                for (const auto& event : turn) if (event.type == EventType::Melee && event.team == team) {
+                    CHECK(event.actorIndex == event.targetIndex);
+                    positions.push_back(event.actorIndex);
+                }
+                CHECK(positions.size() == active);
+                for (std::size_t i = 0; i < positions.size(); ++i)
+                    CHECK(positions[i] == static_cast<int>(i));
+            }
+            CHECK(allFront.undoTurn() && state(left) + state(right) == beforeTurn);
+            CHECK(sameEvents(turn, allFront.redoTurn()));
+        }
         Army a, b;
         a.setFormation(Formation::Triple);
         b.setFormation(Formation::Triple);

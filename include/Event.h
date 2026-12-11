@@ -19,4 +19,7 @@ struct BattleEvent {
     int sourceIndex = -1;        // позиция цели до вставки клона
     std::string cloneName;
     int cloneHp = -1;            // здоровье копии в момент создания
+    // Roster positions at the moment of this event; disambiguate identical names.
+    int actorIndex = -1;
+    int targetIndex = -1;
 };

@@ -9,6 +9,7 @@ struct SfmlView::Impl {
     sf::View camera{sf::FloatRect({0, 0}, {sfmlui::Width, sfmlui::Height})};
     sfmlui::Scene scene;
     sfmlui::State state;
+    SettingHistory<BattleViewSettings>& settings;
     TextInput textInput;
     ShortcutGuard shortcuts;
     presentation::Playback playback;
@@ -18,15 +19,16 @@ struct SfmlView::Impl {
     std::optional<std::uint32_t> numberDefault;
     sf::Clock uiFrame;
     sf::Clock ambience;
-    explicit Impl(const std::filesystem::path& assetDirectory) : scene(assetDirectory) {
-        sf::ContextSettings settings;
-        settings.antiAliasingLevel = 4;
+    Impl(const std::filesystem::path& assetDirectory, SettingHistory<BattleViewSettings>& preferences)
+        : scene(assetDirectory), settings(preferences) {
+        sf::ContextSettings context;
+        context.antiAliasingLevel = 4;
         const auto desktop = sf::VideoMode::getDesktopMode().size;
         const float scale = std::min(
             {1.f, std::max(640.f, desktop.x - 80.f) / 1280.f, std::max(400.f, desktop.y - 100.f) / 800.f});
         window.create(
             sf::VideoMode({static_cast<unsigned>(1280 * scale), static_cast<unsigned>(800 * scale)}),
-            "Shieldwall", sf::Style::Default, sf::State::Windowed, settings);
+            "Shieldwall", sf::Style::Default, sf::State::Windowed, context);
         sf::Image icon;
         if (icon.loadFromFile(assetDirectory / "shieldwall.png"))
             window.setIcon(icon.getSize(), icon.getPixelsPtr());
@@ -47,6 +49,13 @@ struct SfmlView::Impl {
             throw ViewClosed{};
         state.ambience = ambience.getElapsedTime().asSeconds();
         const auto dt = uiFrame.restart().asSeconds();
+        state.speed = settings.value.speed;
+        state.paused = settings.value.paused;
+        state.hitLog = settings.value.hitLog;
+        state.deathAlert = settings.value.deathAlert;
+        state.canUndoSetting = settings.canUndo();
+        state.canRedoSetting = settings.canRedo();
+        state.deathFlash = state.deathAlert ? std::max(0.f, state.deathFlash - dt / .35f) : 0.f;
         const bool frozen = state.paused || state.enteringText || state.enteringNumber ||
                             (state.playing && !state.choices.empty());
         for (int team = 0; team < 2; ++team) {
@@ -63,6 +72,9 @@ struct SfmlView::Impl {
                 state.scrolls[team].reset();
             }
         }
+        if (state.reformation && state.reformation->advance(
+                presentation::playbackSeconds(dt, state.speed, frozen)))
+            state.reformation.reset();
         if (state.rosterTransition) {
             state.rosterTransition->progress = std::min(1.f, state.rosterTransition->progress + dt / .26f);
             if (state.rosterTransition->progress >= 1.f)
@@ -101,9 +113,7 @@ struct SfmlView::Impl {
         append(text, team);
     }
     void notice(const std::string& text) {
-        if (text.rfind("Набор армии:", 0) == 0 || text.rfind("Управление ходами:", 0) == 0 ||
-            text.rfind("Видимость армий при наборе:", 0) == 0 ||
-            text.rfind("Бюджет каждой армии:", 0) == 0)
+        if (sfmlui::isScreenInstruction(text))
             return;
         state.notices.push_back(text);
         if (state.notices.size() > 4)
@@ -121,23 +131,27 @@ struct SfmlView::Impl {
         else state.scrolls[team].reset();
     }
     void clampUnits() {
-        const auto visible = state.recruiting ? sfmlui::RosterUnits : sfmlui::PageUnits;
         for (int team = 0; team < 2; ++team) {
-            const auto limit = presentation::maxOffset(state.battle.armies[team].units.size(), visible);
+            const auto& army = state.battle.armies[team];
+            const formationui::Grid grid{army.formation, army.units.size()};
+            const auto limit = state.recruiting ? presentation::maxOffset(grid.count, sfmlui::RosterUnits)
+                                                : presentation::maxOffset(grid.length(), grid.visible());
             const auto offset = std::clamp(state.offsets[team], 0.f, limit);
             if (offset != state.offsets[team]) scrollTo(team, offset, true);
         }
     }
     bool common(int action) {
+        if (action == sfmlui::UndoSetting) return settings.undo();
+        if (action == sfmlui::RedoSetting) return settings.redo();
+        auto next = settings.value;
         if (action == sfmlui::SpeedHalf || action == sfmlui::Speed || action == sfmlui::Speed2) {
-            state.speed = action == sfmlui::SpeedHalf ? .5f : action == sfmlui::Speed ? 1.f : 2.f;
-            return true;
-        }
-        if (action == sfmlui::Pause) {
-            state.paused = !state.paused;
-            return true;
-        }
-        return false;
+            next.speed = action == sfmlui::SpeedHalf ? .5f : action == sfmlui::Speed ? 1.f : 2.f;
+        } else if (action == sfmlui::Pause) next.paused = !next.paused;
+        else if (action == sfmlui::ToggleHitLog) next.hitLog = !next.hitLog;
+        else if (action == sfmlui::ToggleDeathAlert) next.deathAlert = !next.deathAlert;
+        else return false;
+        settings.execute(next);
+        return true;
     }
     static bool modifier(sf::Keyboard::Key key) {
         using K = sf::Keyboard::Key;
@@ -232,7 +246,7 @@ struct SfmlView::Impl {
                         }))
                         return 0;
                     if (state.playing) {
-                        state.paused = !state.paused;
+                        common(sfmlui::Pause);
                         continue;
                     }
                     window.close();
@@ -296,10 +310,13 @@ struct SfmlView::Impl {
                 } else if (!scene.saves(state) &&
                            (state.recruiting || state.stage == ViewStage::Battle ||
                             state.stage == ViewStage::Recruitment || state.stage == ViewStage::Result)) {
+                    if (state.reformation) continue;
                     if (const auto team = sfmlui::hoveredArmy(state, pos)) {
-                        const auto visible = state.recruiting ? sfmlui::RosterUnits : sfmlui::PageUnits;
+                        const auto& army = state.battle.armies[*team];
+                        const formationui::Grid grid{army.formation, army.units.size()};
                         scrollTo(*team, presentation::wheelOffset(state.offsets[*team], wheel->delta,
-                            state.battle.armies[*team].units.size(), visible), true);
+                            state.recruiting ? grid.count : grid.length(),
+                            state.recruiting ? sfmlui::RosterUnits : grid.visible()), true);
                         return std::nullopt; // Draw current card positions before a queued mouse release.
                     }
                 }
@@ -362,8 +379,15 @@ struct SfmlView::Impl {
                     }
                 }
                 for (const auto& b : scene.buttons())
-                    if (b.enabled && b.bounds.contains(pos))
+                    if (b.enabled && b.bounds.contains(pos)) {
+                        if (!state.playing && !state.waiting &&
+                            (b.action == static_cast<int>(uiAction::UndoSession) ||
+                             b.action == static_cast<int>(uiAction::RedoSession))) {
+                            window.setKeyRepeatEnabled(false);
+                            throw ViewSessionHistory{b.action == static_cast<int>(uiAction::RedoSession)};
+                        }
                         return b.action;
+                    }
             }
         }
         return std::nullopt;
@@ -384,13 +408,16 @@ struct SfmlView::Impl {
                         high = std::max(high, step.target.index + 1);
                     ++count;
                 }
-                const auto next = presentation::focusOffset(state.offsets[team], low, high, count,
-                                                            sfmlui::PageUnits);
+                const formationui::Grid grid{state.battle.armies[team].formation, count};
+                const auto next = presentation::focusOffset(state.offsets[team],
+                    static_cast<int>(grid.scrollIndex(low)), static_cast<int>(grid.scrollIndex(high)),
+                    grid.length(), grid.visible());
                 if (next != state.offsets[team]) scrollTo(team, next);
             }
         }
     }
-    void playStep(const presentation::Step& step, const std::string& text, bool journal = true) {
+    void playStep(const presentation::Step& step, const std::string& text, bool journal = true,
+                  const std::function<void()>& onImpact = {}) {
         const auto& event = step.event;
         state.playing = true;
         state.turn = event.turn;
@@ -403,8 +430,11 @@ struct SfmlView::Impl {
             const bool wasScrolling = sfmlui::scrolling(state);
             draw();
             if (const auto action = poll()) {
-                if (*action == sfmlui::Auto || *action == sfmlui::Save || *action == 0) {
+                if (*action == sfmlui::Auto || *action == sfmlui::Save || *action == 0 ||
+                    *action == static_cast<int>(uiAction::UndoSession) || *action == static_cast<int>(uiAction::RedoSession)) {
                     const auto request = *action == 0              ? TurnAction::Exit
+                                         : *action == static_cast<int>(uiAction::UndoSession) ? TurnAction::UndoSession
+                                         : *action == static_cast<int>(uiAction::RedoSession) ? TurnAction::RedoSession
                                          : *action == sfmlui::Save ? TurnAction::Save
                                          : state.automatic         ? TurnAction::Manual
                                                                    : TurnAction::Automatic;
@@ -422,15 +452,18 @@ struct SfmlView::Impl {
                 state.effect->advance(presentation::playbackSeconds(dt, state.speed, state.paused))) {
                 playback.commit(state.battle, *state.effect);
                 if (journal) eventText(event.turn, event.team, text);
+                if (onImpact) onImpact();
             }
         }
         state.effect.reset();
         state.playing = false;
         draw();
     }
-    void play(const BattleEvent& event, const std::string& text, bool visible = true) {
+    void play(const BattleEvent& event, const std::string& text, bool visible = true,
+              const std::function<void()>& onImpact = {}) {
         const auto step = playback.begin(state.battle, event);
-        if (visible && step.visible) playStep(step, text);
+        if (visible && step.visible) playStep(step, text, true, onImpact);
+        else if (onImpact) onImpact();
     }
     void finishEvents() {
         auto step = presentation::Playback::cleanup(state.battle, state.turn);
@@ -439,8 +472,12 @@ struct SfmlView::Impl {
     }
 };
 SfmlView::SfmlView(const std::filesystem::path& assetDirectory)
-    : impl_(std::make_unique<Impl>(assetDirectory)) {}
+    : impl_(std::make_unique<Impl>(assetDirectory, settings_)) {}
 SfmlView::~SfmlView() = default;
+void SfmlView::setSessionHistory(bool undo, bool redo) {
+    impl_->state.sessionUndo = undo;
+    impl_->state.sessionRedo = redo;
+}
 void SfmlView::setPlaybackHandler(PlaybackHandler handler) {
     impl_->playbackHandler = std::move(handler);
 }
@@ -457,9 +494,12 @@ std::optional<std::uint32_t> SfmlView::readSetupNumber(const std::string& p, std
 }
 
 void SfmlView::clearDisplay() {
-    const auto speed = impl_->state.speed;
+    if (settings_.value.paused) impl_->common(sfmlui::Pause);
+    const bool undo = impl_->state.sessionUndo, redo = impl_->state.sessionRedo;
     impl_->state = sfmlui::State{};
-    impl_->state.speed = speed;
+    setSessionHistory(undo, redo);
+    impl_->nextTransition.reset();
+    impl_->pendingEdit.reset();
     impl_->playback.reset();
     impl_->shortcuts.cancel();
 }
@@ -471,6 +511,7 @@ void SfmlView::setStage(ViewStage stage) {
     impl_->state.choices.clear();
     impl_->state.recruiting = false;
     impl_->shortcuts.cancel();
+    if (stage != ViewStage::Battle) impl_->state.reformation.reset();
     if (stage != ViewStage::Result) {
         impl_->state.result.clear();
         impl_->state.winner = -1;
@@ -480,7 +521,7 @@ void SfmlView::setStage(ViewStage stage) {
         impl_->state.offsets = {};
         impl_->state.scrolls = {};
     }
-    if (stage == ViewStage::Battle && previous != ViewStage::Battle) {
+    if (stage == ViewStage::Battle && previous != ViewStage::Battle && previous != ViewStage::Result) {
         impl_->state.log.clear();
         impl_->playback.reset();
     }
@@ -593,22 +634,50 @@ void SfmlView::message(const std::string& text) {
 void SfmlView::battleMessage(int turn, int team, const std::string& text) {
     impl_->eventText(turn, team, text);
 }
+void SfmlView::signalDeath() {
+    impl_->state.deathFlash = 1.f;
+}
 void SfmlView::battleEvent(const BattleEvent& event, const std::string& text) {
     if (impl_->state.stage == ViewStage::Battle)
         impl_->play(event, text);
     else
         impl_->eventText(event.turn, event.team, text);
 }
-void SfmlView::presentBattleEvent(const BattleEvent& event, const std::string& text, bool visible) {
-    if (impl_->state.stage == ViewStage::Battle) impl_->play(event, text, visible);
-    else if (visible) battleEvent(event, text);
+void SfmlView::presentBattleEvent(const BattleEvent& event, const std::string& text, bool visible,
+                                  const std::function<void()>& onImpact) {
+    if (impl_->state.stage == ViewStage::Battle) impl_->play(event, text, visible, onImpact);
+    else View::presentBattleEvent(event, text, visible, onImpact);
 }
 void SfmlView::finishBattleEvents() {
     if (impl_->state.stage == ViewStage::Battle) impl_->finishEvents();
 }
 void SfmlView::showArmies(const BattleSnapshot& frame) {
-    impl_->state.battle = frame;
-    impl_->state.recruiting = false;
+    auto& s = impl_->state;
+    sfmlui::FormationTransition movement;
+    bool changed = false;
+    bool sameRoster = true;
+    for (int team = 0; team < 2; ++team) {
+        const auto& before = s.battle.armies[team];
+        const auto& after = frame.armies[team];
+        movement.from[team] = before.formation;
+        movement.offsets[team] = sfmlui::displayedOffset(s, team);
+        sameRoster &= !before.units.empty() && before.units.size() == after.units.size() &&
+            std::equal(before.units.begin(), before.units.end(), after.units.begin(),
+                [](const UnitSnapshot& a, const UnitSnapshot& b) {
+                    return a.name == b.name && a.kind == b.kind && a.hp == b.hp;
+                });
+        if (before.formation != after.formation) {
+            changed = true;
+            s.offsets[team] = 0;
+            s.scrolls[team].reset();
+        }
+    }
+    if (changed && sameRoster && s.stage == ViewStage::Battle && !s.recruiting) {
+        s.reformation = movement;
+        impl_->uiFrame.restart();
+    }
+    s.battle = frame;
+    s.recruiting = false;
     impl_->clampUnits();
     impl_->draw();
 }
@@ -632,6 +701,24 @@ void SfmlView::setBattleProgress(int turn, BattleMode mode) {
     impl_->state.turn = turn;
     impl_->state.automatic = mode == BattleMode::Automatic;
 }
+void SfmlView::setTurnHistory(bool undo, bool redo) {
+    impl_->state.canUndoTurn = undo;
+    impl_->state.canRedoTurn = redo;
+}
+void SfmlView::rewindBattle(int turn) {
+    auto& s = impl_->state;
+    s.log.rewind(turn);
+    s.logOffset = 0;
+    s.result.clear();
+    s.winner = -1;
+    s.deathFlash = 0.f;
+    if (settings_.value.paused) impl_->common(sfmlui::Pause);
+    s.effect.reset();
+    s.reformation.reset();
+    s.scrolls = {};
+    s.notices.clear();
+    impl_->playback.reset();
+}
 TurnAction SfmlView::waitForTurn(BattleMode mode) {
     auto& s = impl_->state;
     s.waiting = true;
@@ -641,8 +728,24 @@ TurnAction SfmlView::waitForTurn(BattleMode mode) {
     while (true) {
         impl_->draw();
         if (const auto action = impl_->poll()) {
-            if (*action == sfmlui::Next)
+            if (*action == sfmlui::Next) {
+                if (s.reformation) continue;
                 break;
+            }
+            for (const auto& option : formationui::Options) {
+                if (*action == static_cast<int>(option.action)) {
+                    result = option.kind == Formation::Column ? TurnAction::Column :
+                        option.kind == Formation::Triple ? TurnAction::Triple : TurnAction::Wall;
+                }
+            }
+            if (result != TurnAction::Next) break;
+            if (*action == sfmlui::Undo || *action == sfmlui::Redo ||
+                *action == static_cast<int>(uiAction::UndoSession) || *action == static_cast<int>(uiAction::RedoSession)) {
+                if (*action == sfmlui::Undo) result = TurnAction::Undo;
+                else if (*action == sfmlui::Redo) result = TurnAction::Redo;
+                else result = *action == static_cast<int>(uiAction::UndoSession) ? TurnAction::UndoSession : TurnAction::RedoSession;
+                break;
+            }
             if (*action == 0) {
                 result = TurnAction::Exit;
                 break;
@@ -657,7 +760,8 @@ TurnAction SfmlView::waitForTurn(BattleMode mode) {
             }
             impl_->common(*action);
         }
-        if (s.automatic && clock.getElapsedTime().asMilliseconds() >= 650)
+        if (s.reformation) clock.restart();
+        if (s.automatic && !s.reformation && clock.getElapsedTime().asMilliseconds() >= 650)
             break;
     }
     s.waiting = false;

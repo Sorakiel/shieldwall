@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <optional>
 #include "Army.h"
 #include "BattleEngine.h"
 #include "SaveService.h"
@@ -11,6 +12,20 @@ struct BattleSession {
     std::unique_ptr<Army> armyB;
     std::unique_ptr<BattleEngine> engine;
     int turn = 0;
+    void setFormation(Formation formation);
+};
+
+// Одна команда меняет обе армии на границе хода и историю в сохранении.
+class SharedFormationCommand {
+public:
+    SharedFormationCommand(const BattleSession& session, const SaveData& data, Formation next);
+    void execute(BattleSession& session, SaveData& data) const;
+    void undo(BattleSession& session, SaveData& data) const;
+    void redo(BattleSession& session, SaveData& data) const { execute(session, data); }
+private:
+    int turn_;
+    Formation previous_, next_;
+    std::optional<Formation> previousEntry_;
 };
 
 class BattleReplay {

@@ -8,6 +8,7 @@
 class UserInterface {
 public:
     virtual ~UserInterface() = default;
+    virtual void setSessionHistory(bool, bool) {}
     virtual void setPlaybackHandler(PlaybackHandler) {}
     virtual std::optional<ArmyEdit> takeArmyEdit() { return std::nullopt; }
     virtual std::optional<std::uint32_t> readSetupNumber(const std::string& prompt,
@@ -17,6 +18,10 @@ public:
     virtual void setStage(ViewStage stage) = 0;
     virtual void clearDisplay() {}
     virtual void setBattleProgress(int turn, BattleMode mode) = 0;
+    virtual void setTurnHistory(bool, bool) {}
+    virtual void rewindBattle(int) {}
+    virtual std::vector<BattleJournalEntry> takeTurnJournal() { return {}; }
+    virtual void restoreJournalEntry(const BattleJournalEntry&) {}
     virtual std::optional<std::string> readText(const std::string& prompt,
         std::size_t maxBytes) = 0;
     virtual std::optional<std::uint32_t> readNumber(const std::string& prompt,

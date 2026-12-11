@@ -248,7 +248,138 @@ int main(int argc, char** argv) {
         add("«Брон [конь] [щит] [шлем] [копьё]» наносит удар по «Мирн» — урон: 7, здоровье цели: 13.", 0);
         add("«Тиль» восстанавливает здоровье «Брон» — восстановлено здоровья: 8.", 1);
         render("08-battle", s);
+        if (!getButton(ToggleHitLog).enabled || !getButton(ToggleDeathAlert).enabled ||
+            getButton(UndoSetting).enabled || getButton(RedoSetting).enabled)
+            throw std::runtime_error("Observer settings missing at a turn boundary");
+        const auto fieldColor = target.getTexture().copyToImage().getPixel({52, 155});
+        State alert = s;
+        alert.waiting = false;
+        alert.playing = alert.automatic = alert.hitLog = alert.deathAlert = true;
+        alert.canUndoSetting = true;
+        alert.deathFlash = 1.f;
+        render("57-observers-during-autobattle", alert);
+        if (!getButton(ToggleHitLog).enabled || !getButton(ToggleDeathAlert).enabled ||
+            !getButton(UndoSetting).enabled || target.getTexture().copyToImage().getPixel({52, 155}) == fieldColor)
+            throw std::runtime_error("Death flash or observer controls missing during playback");
         const auto battleState = s;
+        State history = battleState;
+        history.sessionUndo = true;
+        history.sessionRedo = true;
+        history.canUndoSetting = true;
+        history.canRedoSetting = true;
+        history.canUndoTurn = true;
+        history.canRedoTurn = true;
+        render("60-battle-history-toolbar", history);
+        const auto transition = getButton(static_cast<int>(uiAction::UndoSession)).bounds;
+        for (int action : {UndoSetting, RedoSetting, Undo, Redo}) {
+            const auto bounds = getButton(action).bounds;
+            if (bounds.position.y != transition.position.y || bounds.size != transition.size)
+                throw std::runtime_error("Battle history must share the navigation toolbar");
+        }
+        for (const auto& option : formationui::Options) {
+            const auto bounds = getButton(static_cast<int>(option.action)).bounds;
+            if (bounds.position.y != getButton(Speed).bounds.position.y ||
+                bounds.size.y != getButton(ToggleHitLog).bounds.size.y)
+                throw std::runtime_error("Formation controls must share the battle settings toolbar");
+        }
+        State reformation = battleState;
+        render("58-reformation-between-turns", reformation);
+        if (getButton(50).enabled || !getButton(51).enabled || !getButton(52).enabled)
+            throw std::runtime_error("Formation controls must allow changes only");
+        reformation.playing = true;
+        reformation.waiting = false;
+        render("59-reformation-during-playback", reformation);
+        if (getButton(50).enabled || getButton(51).enabled || getButton(52).enabled)
+            throw std::runtime_error("Reformation must wait until the turn is complete");
+        for (const auto from : {Formation::Column, Formation::Triple, Formation::Wall}) {
+            for (const auto to : {Formation::Column, Formation::Triple, Formation::Wall}) {
+                if (from == to) continue;
+                State old = battleState, next = battleState;
+                for (int team = 0; team < 2; ++team) {
+                    for (int i = 0; i < 8; ++i)
+                        old.battle.armies[team].units.push_back(old.battle.armies[team].units[i % 5]);
+                    next.battle.armies[team] = old.battle.armies[team];
+                    old.battle.armies[team].formation = from;
+                    next.battle.armies[team].formation = to;
+                    old.offsets[team] = 1.f;
+                }
+                const auto oldPosition = scene.slotCenter({0, 2}, old);
+                const auto newPosition = scene.slotCenter({0, 2}, next);
+                next.reformation = FormationTransition{{from, from}, old.offsets};
+                if (scene.slotCenter({0, 2}, next) != oldPosition)
+                    throw std::runtime_error("Reformation must begin at the previous displayed position");
+                for (int frame = 0; frame <= 6; ++frame) {
+                    next.reformation->elapsed = FormationTransition::Duration * frame / 6.f;
+                    render("62-reformation-" + std::to_string(static_cast<int>(from)) + "-" +
+                           std::to_string(static_cast<int>(to)) + "-" + std::to_string(frame), next);
+                    if (getButton(Next).enabled || getButton(50).enabled || getButton(51).enabled ||
+                        getButton(52).enabled || !getButton(Save).enabled || !getButton(Auto).enabled ||
+                        !getButton(Pause).enabled)
+                        throw std::runtime_error("Reformation must prevent new turns while keeping battle controls usable");
+                }
+                if (scene.slotCenter({0, 2}, next) != newPosition)
+                    throw std::runtime_error("Reformation must end at the new formation position");
+            }
+        }
+        State grid = battleState;
+        grid.battle.armies[0].formation = Formation::Triple;
+        grid.battle.armies[1].formation = Formation::Wall;
+        render("53-triple-versus-wall", grid);
+        const auto first = scene.slotCenter({0, 0}, grid);
+        const auto third = scene.slotCenter({0, 2}, grid);
+        const auto fourth = scene.slotCenter({0, 3}, grid);
+        if (third.x != first.x || third.y <= first.y || fourth.x >= first.x || fourth.y != first.y)
+            throw std::runtime_error("Triple formation must fill the front rank before the second");
+        grid.offsets[1] = 2;
+        if (scene.slotCenter({1, 2}, grid).y != first.y || scene.slotCenter({1, 4}, grid).y != third.y)
+            throw std::runtime_error("Wall scroll must move along the front");
+        grid.battle.armies[0].units[0].hp = 0;
+        grid.effect = presentation::Playback::cleanup(grid.battle);
+        if (scene.slotCenter({0, 2}, grid) != fourth)
+            throw std::runtime_error("Survivor should start at its old rank and lane");
+        grid.effect->advance(presentation::duration(EventType::Promote));
+        if (scene.slotCenter({0, 2}, grid) != third)
+            throw std::runtime_error("Survivors should fill gaps in the front rank");
+        grid.effect = presentation::Step{};
+        grid.effect->event = {EventType::Clone, 17, 0};
+        grid.effect->actor = {0, 2};
+        grid.effect->elapsed = presentation::duration(EventType::Clone) * .5f;
+        if (scene.slotCenter({0, 2}, grid) != fourth)
+            throw std::runtime_error("Cloning at the edge of a rank must open the correct cell");
+        State selected = methods;
+        selected.sessionUndo = true;
+        selected.sessionRedo = true;
+        selected.recruitment.armies[0].formation = Formation::Triple;
+        selected.battle.armies = selected.recruitment.armies;
+        selected.choices.push_back({22, "Отменить правку"});
+        selected.choices.push_back({23, "Повторить правку", false});
+        render("54-recruitment-formation", selected);
+        const auto cleanRecruitment = target.getTexture().copyToImage();
+        selected.notices = {"Выберите общий строй для обеих армий."};
+        render("61-recruitment-with-redundant-prompt", selected);
+        const auto withPrompt = target.getTexture().copyToImage();
+        if (cleanRecruitment.getPixel({850, 745}) != withPrompt.getPixel({850, 745}) ||
+            cleanRecruitment.getPixel({950, 755}) != withPrompt.getPixel({950, 755}))
+            throw std::runtime_error("Setup prompt leaked into recruitment");
+        for (int action : {22, 23}) {
+            const auto bounds = getButton(action).bounds;
+            if (bounds.position.y != getButton(static_cast<int>(uiAction::UndoSession)).bounds.position.y ||
+                bounds.size != getButton(static_cast<int>(uiAction::UndoSession)).bounds.size)
+                throw std::runtime_error("Recruitment history must share the navigation toolbar");
+        }
+        selected.notices.clear();
+        State formationSetup = selected;
+        formationSetup.stage = ViewStage::Setup;
+        formationSetup.recruiting = false;
+        formationSetup.choices.clear();
+        for (const auto& option : formationui::Options)
+            formationSetup.choices.push_back({option.action, option.name});
+        render("54-formation-choice", formationSetup);
+        if (!getButton(50).enabled || !getButton(51).enabled || !getButton(52).enabled)
+            throw std::runtime_error("Shared formation selector must offer all three options");
+        render("54-recruitment-formation", selected);
+        if (!getButton(22).enabled || getButton(23).enabled || !getButton(0).enabled)
+            throw std::runtime_error("Recruitment history must remain accessible alongside navigation");
         State fortBattle = s;
         fortBattle.battle.armies[0].units = {fort, s.battle.armies[0].units[1]};
         fortBattle.battle.armies[1].units = {fort, s.battle.armies[1].units[0]};
