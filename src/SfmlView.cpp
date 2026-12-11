@@ -72,6 +72,9 @@ struct SfmlView::Impl {
                 state.scrolls[team].reset();
             }
         }
+        if (state.reformation && state.reformation->advance(
+                presentation::playbackSeconds(dt, state.speed, frozen)))
+            state.reformation.reset();
         if (state.rosterTransition) {
             state.rosterTransition->progress = std::min(1.f, state.rosterTransition->progress + dt / .26f);
             if (state.rosterTransition->progress >= 1.f)
@@ -307,6 +310,7 @@ struct SfmlView::Impl {
                 } else if (!scene.saves(state) &&
                            (state.recruiting || state.stage == ViewStage::Battle ||
                             state.stage == ViewStage::Recruitment || state.stage == ViewStage::Result)) {
+                    if (state.reformation) continue;
                     if (const auto team = sfmlui::hoveredArmy(state, pos)) {
                         const auto& army = state.battle.armies[*team];
                         const formationui::Grid grid{army.formation, army.units.size()};
@@ -507,6 +511,7 @@ void SfmlView::setStage(ViewStage stage) {
     impl_->state.choices.clear();
     impl_->state.recruiting = false;
     impl_->shortcuts.cancel();
+    if (stage != ViewStage::Battle) impl_->state.reformation.reset();
     if (stage != ViewStage::Result) {
         impl_->state.result.clear();
         impl_->state.winner = -1;
@@ -647,14 +652,32 @@ void SfmlView::finishBattleEvents() {
     if (impl_->state.stage == ViewStage::Battle) impl_->finishEvents();
 }
 void SfmlView::showArmies(const BattleSnapshot& frame) {
+    auto& s = impl_->state;
+    sfmlui::FormationTransition movement;
+    bool changed = false;
+    bool sameRoster = true;
     for (int team = 0; team < 2; ++team) {
-        if (impl_->state.battle.armies[team].formation != frame.armies[team].formation) {
-            impl_->state.offsets[team] = 0;
-            impl_->state.scrolls[team].reset();
+        const auto& before = s.battle.armies[team];
+        const auto& after = frame.armies[team];
+        movement.from[team] = before.formation;
+        movement.offsets[team] = sfmlui::displayedOffset(s, team);
+        sameRoster &= !before.units.empty() && before.units.size() == after.units.size() &&
+            std::equal(before.units.begin(), before.units.end(), after.units.begin(),
+                [](const UnitSnapshot& a, const UnitSnapshot& b) {
+                    return a.name == b.name && a.kind == b.kind && a.hp == b.hp;
+                });
+        if (before.formation != after.formation) {
+            changed = true;
+            s.offsets[team] = 0;
+            s.scrolls[team].reset();
         }
     }
-    impl_->state.battle = frame;
-    impl_->state.recruiting = false;
+    if (changed && sameRoster && s.stage == ViewStage::Battle && !s.recruiting) {
+        s.reformation = movement;
+        impl_->uiFrame.restart();
+    }
+    s.battle = frame;
+    s.recruiting = false;
     impl_->clampUnits();
     impl_->draw();
 }
@@ -691,6 +714,7 @@ void SfmlView::rewindBattle(int turn) {
     s.deathFlash = 0.f;
     if (settings_.value.paused) impl_->common(sfmlui::Pause);
     s.effect.reset();
+    s.reformation.reset();
     s.scrolls = {};
     s.notices.clear();
     impl_->playback.reset();
@@ -704,8 +728,10 @@ TurnAction SfmlView::waitForTurn(BattleMode mode) {
     while (true) {
         impl_->draw();
         if (const auto action = impl_->poll()) {
-            if (*action == sfmlui::Next)
+            if (*action == sfmlui::Next) {
+                if (s.reformation) continue;
                 break;
+            }
             for (const auto& option : formationui::Options) {
                 if (*action == static_cast<int>(option.action)) {
                     result = option.kind == Formation::Column ? TurnAction::Column :
@@ -734,7 +760,8 @@ TurnAction SfmlView::waitForTurn(BattleMode mode) {
             }
             impl_->common(*action);
         }
-        if (s.automatic && clock.getElapsedTime().asMilliseconds() >= 650)
+        if (s.reformation) clock.restart();
+        if (s.automatic && !s.reformation && clock.getElapsedTime().asMilliseconds() >= 650)
             break;
     }
     s.waiting = false;

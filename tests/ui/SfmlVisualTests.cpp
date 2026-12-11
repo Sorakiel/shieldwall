@@ -291,6 +291,36 @@ int main(int argc, char** argv) {
         render("59-reformation-during-playback", reformation);
         if (getButton(50).enabled || getButton(51).enabled || getButton(52).enabled)
             throw std::runtime_error("Reformation must wait until the turn is complete");
+        for (const auto from : {Formation::Column, Formation::Triple, Formation::Wall}) {
+            for (const auto to : {Formation::Column, Formation::Triple, Formation::Wall}) {
+                if (from == to) continue;
+                State old = battleState, next = battleState;
+                for (int team = 0; team < 2; ++team) {
+                    for (int i = 0; i < 8; ++i)
+                        old.battle.armies[team].units.push_back(old.battle.armies[team].units[i % 5]);
+                    next.battle.armies[team] = old.battle.armies[team];
+                    old.battle.armies[team].formation = from;
+                    next.battle.armies[team].formation = to;
+                    old.offsets[team] = 1.f;
+                }
+                const auto oldPosition = scene.slotCenter({0, 2}, old);
+                const auto newPosition = scene.slotCenter({0, 2}, next);
+                next.reformation = FormationTransition{{from, from}, old.offsets};
+                if (scene.slotCenter({0, 2}, next) != oldPosition)
+                    throw std::runtime_error("Reformation must begin at the previous displayed position");
+                for (int frame = 0; frame <= 6; ++frame) {
+                    next.reformation->elapsed = FormationTransition::Duration * frame / 6.f;
+                    render("62-reformation-" + std::to_string(static_cast<int>(from)) + "-" +
+                           std::to_string(static_cast<int>(to)) + "-" + std::to_string(frame), next);
+                    if (getButton(Next).enabled || getButton(50).enabled || getButton(51).enabled ||
+                        getButton(52).enabled || !getButton(Save).enabled || !getButton(Auto).enabled ||
+                        !getButton(Pause).enabled)
+                        throw std::runtime_error("Reformation must prevent new turns while keeping battle controls usable");
+                }
+                if (scene.slotCenter({0, 2}, next) != newPosition)
+                    throw std::runtime_error("Reformation must end at the new formation position");
+            }
+        }
         State grid = battleState;
         grid.battle.armies[0].formation = Formation::Triple;
         grid.battle.armies[1].formation = Formation::Wall;
