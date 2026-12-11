@@ -23,9 +23,11 @@ Healer::HealResult Healer::cast(Army& own, std::size_t position, std::mt19937& r
     }
     if (candidates.empty()) return result;
 
-    Unit* patient = own.at(candidates[rng() % candidates.size()]);
+    const auto targetIndex = candidates[rng() % candidates.size()];
+    Unit* patient = own.at(targetIndex);
     result.performed = true;
     result.target = patient->name();
+    result.targetIndex = static_cast<int>(targetIndex);
     result.restored = dynamic_cast<IHealable*>(patient)->heal(power_);
     return result;
 }

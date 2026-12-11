@@ -17,6 +17,7 @@ public:
         std::string giver;
         std::string receiver;   // имя до выдачи бонуса
         BuffKind buff = BuffKind::Helmet;
+        int targetIndex = -1;
     };
 
     void newTurn() { usedThisTurn_ = false; }

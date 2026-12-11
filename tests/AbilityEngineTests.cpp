@@ -8,6 +8,7 @@
 #include "GulyayGorodAdapter.h"
 #include "Mage.h"
 #include "SaveService.h"
+#include "TargetSelector.h"
 #include "UnitDecorator.h"
 
 namespace {
@@ -26,10 +27,14 @@ namespace {
 
     std::string state(Army& army) {
         std::ostringstream out;
+        out << static_cast<int>(army.formation()) << '|';
         for (std::size_t i = 0; i < army.size(); ++i) {
             Unit* u = army.at(i);
             out << static_cast<int>(u->kind()) << ':' << u->name() << ':' << u->hp()
-                << ':' << u->defense() << ':' << u->meleeAttack() << ';';
+                << ':' << u->maxHp() << ':' << u->defense() << ':' << u->meleeAttack();
+            if (const auto* mage = dynamic_cast<const Mage*>(u)) out << ':' << mage->clonesCreated();
+            if (const auto* archer = dynamic_cast<const Archer*>(u)) out << ':' << archer->range() << ':' << archer->rangedAttack();
+            out << ';';
         }
         return out.str();
     }
@@ -41,7 +46,8 @@ namespace {
             if (x.type != y.type || x.turn != y.turn || x.team != y.team ||
                 x.actor != y.actor || x.target != y.target || x.damage != y.damage ||
                 x.hpLeft != y.hpLeft || x.restored != y.restored || x.buff != y.buff ||
-                x.sourceIndex != y.sourceIndex || x.cloneName != y.cloneName || x.cloneHp != y.cloneHp) return false;
+                x.sourceIndex != y.sourceIndex || x.cloneName != y.cloneName || x.cloneHp != y.cloneHp ||
+                x.actorIndex != y.actorIndex || x.targetIndex != y.targetIndex) return false;
         }
         return true;
     }
@@ -258,6 +264,206 @@ namespace {
         CHECK(a.at(2)->hp() == clone->cloneHp && a.at(2)->name() == clone->cloneName);
     }
 
+    void testFormationCombat() {
+        // Both armies must attack once with EVERY living fighter facing an enemy.
+        for (const auto formation : {Formation::Column, Formation::Triple, Formation::Wall}) {
+            Army left, right;
+            left.setFormation(formation);
+            right.setFormation(formation);
+            for (int i = 0; i < 5; ++i) {
+                left.add(std::make_unique<HeavyUnit>("Same", 100, 5, 0, 1));
+                right.add(std::make_unique<HeavyUnit>("Same", 100, 5, 0, 1));
+            }
+            BattleEngine allFront(left, right, 0);
+            const auto beforeTurn = state(left) + state(right);
+            const auto turn = allFront.nextTurn();
+            const auto active = left.frontSize();
+            CHECK(count(turn, EventType::Melee, 0) == static_cast<int>(active));
+            CHECK(count(turn, EventType::Melee, 1) == static_cast<int>(active));
+            for (std::size_t i = 0; i < 5; ++i) {
+                CHECK(left.at(i)->hp() == (i < active ? 95 : 100));
+                CHECK(right.at(i)->hp() == (i < active ? 95 : 100));
+            }
+            for (int team = 0; team < 2; ++team) {
+                std::vector<int> positions;
+                for (const auto& event : turn) if (event.type == EventType::Melee && event.team == team) {
+                    CHECK(event.actorIndex == event.targetIndex);
+                    positions.push_back(event.actorIndex);
+                }
+                CHECK(positions.size() == active);
+                for (std::size_t i = 0; i < positions.size(); ++i)
+                    CHECK(positions[i] == static_cast<int>(i));
+            }
+            CHECK(allFront.undoTurn() && state(left) + state(right) == beforeTurn);
+            CHECK(sameEvents(turn, allFront.redoTurn()));
+        }
+        Army a, b;
+        a.setFormation(Formation::Triple);
+        b.setFormation(Formation::Triple);
+        for (int i = 0; i < 4; ++i) {
+            a.add(std::make_unique<HeavyUnit>("A" + std::to_string(i), 100, 7, 0, 1));
+            b.add(std::make_unique<HeavyUnit>("B" + std::to_string(i), i == 1 ? 1 : 100, 7, 0, 1));
+        }
+        const auto before = state(a) + state(b);
+        BattleEngine engine(a, b, 0);
+        const auto events = engine.nextTurn();
+        CHECK(count(events, EventType::Melee, 0) == 3);
+        CHECK(count(events, EventType::Death, 1) == 1);
+        for (const auto& e : events) if (e.type == EventType::Melee) {
+            CHECK(e.actor.back() == e.target.back());
+            CHECK(e.actor.back() != '3');
+        }
+        CHECK(b.size() == 3 && b.at(1)->name() == "B2" && b.at(2)->name() == "B3");
+        CHECK(b.row(2) == 0 && b.column(2) == 2);
+        CHECK(count(events, EventType::Promote, 1) == 1);
+        const auto after = state(a) + state(b);
+        CHECK(engine.undoTurn() && state(a) + state(b) == before);
+        CHECK(sameEvents(events, engine.redoTurn()) && state(a) + state(b) == after);
+
+        Army wall, column;
+        wall.setFormation(Formation::Wall);
+        wall.add(std::make_unique<HeavyUnit>("Front", 100, 5, 0, 1));
+        wall.add(std::make_unique<Archer>("Reach", 100, 1, 15, 2, 0, 1));
+        wall.add(std::make_unique<Archer>("TooFar", 100, 1, 15, 1, 0, 1));
+        wall.add(std::make_unique<HeavyUnit>("Wait", 100, 5, 0, 1));
+        addFront(column);
+        BattleEngine mixed(wall, column, 0);
+        const auto mixedEvents = mixed.nextTurn();
+        CHECK(count(mixedEvents, EventType::Melee, 0) == 1);
+        CHECK(count(mixedEvents, EventType::Shot, 0) == 1);
+        CHECK(std::any_of(mixedEvents.begin(), mixedEvents.end(), [](const BattleEvent& e) {
+            return e.type == EventType::Shot && e.actor == "Reach" && e.target == "Front";
+        }));
+        CHECK(wall.at(3)->hp() == 100);
+
+        // From (row 1, col 2), the opposite front col 2 is distance 2;
+        // the diagonal col 1 is distance 3, and the rear col 2 is distance 3.
+        Army shooter, target;
+        shooter.setFormation(Formation::Triple);
+        target.setFormation(Formation::Triple);
+        for (int i = 0; i < 6; ++i) { addFront(shooter); addFront(target); }
+        std::mt19937 rng(3);
+        RandomInReach selector;
+        CHECK(shooter.distanceToEnemy(5, target, 2) == 2);
+        CHECK(shooter.distanceToEnemy(5, target, 1) == 3);
+        CHECK(shooter.distanceToEnemy(5, target, 5) == 3);
+        for (int i = 0; i < 8; ++i) CHECK(selector.pickFrom(shooter, 5, target, 2, rng) == 2);
+        target.at(2)->takeDamage(1000);
+        CHECK(selector.pickFrom(shooter, 5, target, 2, rng) == -1);
+    }
+
+    struct RecordingObserver : DamageObserver {
+        std::vector<std::string> hits;
+        void onDamage(const DamageNotice& hit) override {
+            hits.push_back(hit.unit.name() + ':' + std::to_string(hit.incoming) + ':' +
+                std::to_string(hit.hpBefore) + ':' + std::to_string(hit.hpAfter) + ':' +
+                std::to_string(hit.killed()));
+        }
+    };
+
+    void testBattleCommandsAndDamageObservers() {
+        Army a, b;
+        a.add(std::make_unique<HeavyUnit>("Heavy", 500, 1, 0, 1));
+        a.add(std::make_unique<LightUnit>("Light", 100, 1, 0, 1));
+        a.add(std::make_unique<Mage>("Mage", 100, 1, 100, 1, 0, 1));
+        a.add(std::make_unique<Archer>("Archer", 100, 1, 8, 10, 0, 1));
+        a.add(std::make_unique<Healer>("Healer", 100, 1, 7, 10, 0, 1));
+        b.add(std::make_unique<HeavyUnit>("Enemy", 1000, 15, 0, 1));
+        b.add(std::make_unique<GulyayGorodAdapter>("Fort", 1));
+        b.at(1)->takeDamage(15);
+        BattleEngine engine(a, b, 5);
+        auto first = std::make_shared<RecordingObserver>();
+        auto second = std::make_shared<RecordingObserver>();
+        engine.subscribeDamage(first);
+        engine.subscribeDamage(first); // idempotent
+        engine.subscribeDamage(second);
+
+        const auto initial = state(a) + state(b);
+        CHECK(!engine.canUndo() && !engine.canRedo() && !engine.undoTurn() && engine.redoTurn().empty());
+        const auto one = engine.nextTurn();
+        const auto afterOne = state(a) + state(b);
+        const auto hitsOne = first->hits;
+        CHECK(!hitsOne.empty() && hitsOne == second->hits);
+        CHECK(count(one, EventType::Buff, 0) == 1 && count(one, EventType::Clone, 0) == 1);
+        CHECK(count(one, EventType::Heal, 0) == 1 && count(one, EventType::Shot, 0) >= 1);
+        CHECK(engine.currentTurn() == 1 && engine.canUndo() && !engine.canRedo());
+        first->hits.clear(); second->hits.clear();
+        const auto two = engine.nextTurn();
+        const auto afterTwo = state(a) + state(b);
+        const auto hitsTwo = first->hits;
+        CHECK(engine.currentTurn() == 2 && hitsTwo == second->hits);
+        CHECK(engine.undoTurn() && engine.currentTurn() == 1 && state(a) + state(b) == afterOne);
+        CHECK(engine.undoTurn() && engine.currentTurn() == 0 && state(a) + state(b) == initial);
+        CHECK(!engine.canUndo() && engine.canRedo() && first->hits == hitsTwo);
+        first->hits.clear(); second->hits.clear();
+        CHECK(sameEvents(engine.redoTurn(), one) && state(a) + state(b) == afterOne);
+        CHECK(first->hits == hitsOne && second->hits == hitsOne);
+        first->hits.clear(); second->hits.clear();
+        CHECK(sameEvents(engine.redoTurn(), two) && state(a) + state(b) == afterTwo);
+        CHECK(first->hits == hitsTwo && second->hits == hitsTwo);
+
+        CHECK(engine.undoTurn() && engine.canRedo());
+        engine.unsubscribeDamage(second);
+        second->hits.clear();
+        // New execution, not redo, discards the future even with identical RNG.
+        CHECK(sameEvents(engine.nextTurn(), two) && !engine.canRedo());
+        CHECK(engine.redoTurn().empty() && second->hits.empty());
+        CHECK(engine.undoTurn());
+        CHECK(sameEvents(engine.redoTurn(), two) && second->hits.empty());
+
+        // A clone inserted in the middle of a three-man formation is subscribed
+        // immediately, including after restore. Mage shifts into the next slot.
+        Army c, d;
+        c.setFormation(Formation::Triple);
+        c.add(std::make_unique<LightUnit>("Source", 100, 1, 0, 1));
+        c.add(std::make_unique<Mage>("Caster", 100, 1, 100, 1, 0, 1));
+        c.add(std::make_unique<HeavyUnit>("Other", 100, 1, 0, 1));
+        addFront(d);
+        BattleEngine cloning(c, d, 3);
+        auto cloneObserver = std::make_shared<RecordingObserver>();
+        cloning.subscribeDamage(cloneObserver);
+        const auto cloned = cloning.nextTurn();
+        CHECK(count(cloned, EventType::Clone, 0) == 1 && c.size() == 4);
+        CHECK(c.at(2)->name() == "Caster" && c.row(2) == 0 && c.row(3) == 1);
+        CHECK(cloning.undoTurn() && c.size() == 3 && c.at(1)->name() == "Caster");
+        CHECK(sameEvents(cloning.redoTurn(), cloned));
+        cloneObserver->hits.clear();
+        c.at(1)->takeDamage(1);
+        CHECK(cloneObserver->hits.size() == 1 && cloneObserver->hits.front().find(c.at(1)->name()) == 0);
+    }
+
+    void testFinalTurnAndLoadedSubscribers() {
+        Army a, b;
+        a.add(std::make_unique<HeavyUnit>("A", 100, 10, 0, 1));
+        b.add(std::make_unique<HeavyUnit>("B", 1, 1, 0, 1));
+        BattleEngine engine(a, b, 0);
+        const auto before = state(a) + state(b);
+        const auto all = engine.runToEnd();
+        CHECK(engine.finished() && engine.winner() == 0 && engine.currentTurn() == 1);
+        CHECK(engine.undoTurn() && !engine.finished() && state(a) + state(b) == before);
+        CHECK(sameEvents(engine.redoTurn(), all) && engine.finished() && engine.winner() == 0);
+
+        Army c, d;
+        addFront(c); addFront(d);
+        c.setFormation(Formation::Triple);
+        d.setFormation(Formation::Wall);
+        SaveData save;
+        save.costLimit = 10; save.seed = 19; save.turn = 1;
+        save.armyA = SaveService::snapshot(c); save.armyB = SaveService::snapshot(d);
+        save.formations = {c.formation(), d.formation()};
+        auto observer = std::make_shared<RecordingObserver>();
+        auto loaded = BattleReplay::replay(save, {observer});
+        CHECK(loaded.engine->currentTurn() == 1 && !loaded.engine->canUndo());
+        CHECK(loaded.armyA->formation() == Formation::Triple && loaded.armyB->formation() == Formation::Wall);
+        CHECK(observer->hits.empty()); // no historical notifications during load
+        const auto step = loaded.engine->nextTurn();
+        const auto hits = observer->hits;
+        CHECK(hits.size() == 2);
+        CHECK(loaded.engine->undoTurn() && loaded.engine->currentTurn() == 1);
+        observer->hits.clear();
+        CHECK(sameEvents(loaded.engine->redoTurn(), step) && observer->hits == hits);
+    }
+
     void testFormatting() {
         std::mt19937 rng(1);
         for (EventType type : { EventType::Clone, EventType::CloneFailed, EventType::Heal, EventType::Buff }) {
@@ -280,6 +486,9 @@ int main() {
     testTurnLimit();
     testFortifications();
     testCloneEventWithDuplicateNames();
+    testFormationCombat();
+    testBattleCommandsAndDamageObservers();
+    testFinalTurnAndLoadedSubscribers();
     testFormatting();
     if (failures) return 1;
     std::cout << "Ability engine tests passed\n";

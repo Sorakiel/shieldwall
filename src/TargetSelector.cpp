@@ -17,3 +17,14 @@ int RandomInReach::pick(Army& enemy, std::size_t maxPositions, std::mt19937& rng
     if (live.empty()) return -1;
     return static_cast<int>(live[rng() % live.size()]);
 }
+
+int RandomInReach::pickFrom(const Army& shooter, std::size_t position, Army& enemy,
+                           std::size_t range, std::mt19937& rng) const {
+    std::vector<std::size_t> live;
+    for (std::size_t i = 0; i < enemy.size(); ++i) {
+        if (enemy.at(i)->isAlive() && shooter.distanceToEnemy(position, enemy, i) <= range)
+            live.push_back(i);
+    }
+    if (live.empty()) return -1;
+    return static_cast<int>(live[rng() % live.size()]);
+}

@@ -1,4 +1,6 @@
 #include "BattlePlayback.h"
+#include "BattleEngine.h"
+#include "Healer.h"
 #include "BattleLog.h"
 #include "BattleMotion.h"
 #include "ArmyUi.h"
@@ -364,6 +366,81 @@ void testQuietCastKeepsCasterOrder() {
     playback.commit(s, step);
     CHECK(s.armies[0].units[2].kind == UnitKind::Light && s.armies[0].clonesCreated == 1);
 }
+
+void testExactFrontRanksWithDuplicateNames() {
+    // The engine and SFML playback must agree even when every name and HP match.
+    for (const auto formation : {Formation::Triple, Formation::Wall}) {
+        Army a, b;
+        a.setFormation(formation);
+        b.setFormation(formation);
+        BattleSnapshot picture;
+        for (int team = 0; team < 2; ++team) {
+            auto& army = team == 0 ? a : b;
+            picture.armies[team].formation = formation;
+            for (int i = 0; i < 5; ++i) {
+                army.add(std::make_unique<HeavyUnit>("Same", 100, 5, 0, 1));
+                picture.armies[team].units.push_back({UnitKind::Heavy, "Same", 100, 100, 1, 5});
+            }
+        }
+        BattleEngine engine(a, b, 0);
+        presentation::Playback playback;
+        const auto events = engine.nextTurn();
+        for (const auto& event : events) {
+            auto step = playback.begin(picture, event);
+            if (event.type == EventType::Melee) {
+                CHECK(step.actor.index == event.actorIndex);
+                CHECK(step.target.index == event.targetIndex);
+            }
+            playback.commit(picture, step);
+        }
+        for (int team = 0; team < 2; ++team) {
+            auto& army = team == 0 ? a : b;
+            for (std::size_t i = 0; i < army.size(); ++i)
+                CHECK(picture.armies[team].units[i].hp == army.at(i)->hp());
+        }
+    }
+}
+
+void testExactAbilityTargetsWithDuplicateNames() {
+    bool buffedSecondTwin = false, healedSecondTwin = false;
+    for (unsigned seed = 0; seed < 40; ++seed) {
+        Army a, b;
+        a.add(std::make_unique<HeavyUnit>("Twin", 100, 5, 0, 1));
+        a.add(std::make_unique<LightUnit>("Helper", 100, 5, 0, 1));
+        a.add(std::make_unique<HeavyUnit>("Twin", 100, 5, 0, 1));
+        a.add(std::make_unique<Healer>("Healer", 100, 5, 8, 6, 0, 1));
+        a.at(2)->takeDamage(15);
+        b.add(std::make_unique<HeavyUnit>("Enemy", 100, 10, 0, 1));
+        BattleSnapshot picture;
+        for (int team = 0; team < 2; ++team) {
+            auto& army = team == 0 ? a : b;
+            for (std::size_t i = 0; i < army.size(); ++i) {
+                const auto* u = army.at(i);
+                picture.armies[team].units.push_back({u->kind(), u->name(), u->hp(),
+                    u->maxHp(), u->cost(), u->meleeAttack(), u->defense()});
+            }
+        }
+        BattleEngine engine(a, b, seed);
+        presentation::Playback playback;
+        for (const auto& e : engine.nextTurn()) {
+            auto step = playback.begin(picture, e);
+            if (e.type == EventType::Buff || e.type == EventType::Heal) {
+                CHECK(e.targetIndex >= 0 && step.target.index == e.targetIndex);
+                if (e.targetIndex == 2) {
+                    buffedSecondTwin |= e.type == EventType::Buff;
+                    healedSecondTwin |= e.type == EventType::Heal;
+                }
+            }
+            playback.commit(picture, step);
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const auto& unit = picture.armies[0].units[i];
+            CHECK(unit.name == a.at(i)->name() && unit.hp == a.at(i)->hp());
+            CHECK(unit.attack == a.at(i)->meleeAttack() && unit.defense == a.at(i)->defense());
+        }
+    }
+    CHECK(buffedSecondTwin && healedSecondTwin);
+}
 } // namespace
 int main() {
     testPlaybackRatesAndScrolling();
@@ -376,6 +453,8 @@ int main() {
     testEffectsChangeOnlySnapshots();
     testEquipmentStatsAtImpact();
     testDuplicateNamesAndReplayBoundary();
+    testExactFrontRanksWithDuplicateNames();
+    testExactAbilityTargetsWithDuplicateNames();
     std::cout << (failures ? "Presentation tests failed\n" : "Presentation tests passed\n");
     return failures ? 1 : 0;
 }

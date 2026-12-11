@@ -14,6 +14,14 @@ struct BattleTurnCommand {
 
     std::vector<BattleEvent> execute(BattleEngine& engine) const { return engine.nextTurn(); }
     void undo(BattleSession& session, const SaveData& initial, std::mt19937& rng) const {
+        // Use the exact engine snapshot when the turn was played in this session.
+        // Replay is a fallback after loading or restoring a navigation checkpoint.
+        if (session.engine && session.engine->currentTurn() == previousTurn + 1 &&
+            session.engine->undoTurn()) {
+            session.turn = previousTurn;
+            rng = *phrases;
+            return;
+        }
         auto checkpoint = initial;
         checkpoint.phase = SavePhase::Battle;
         checkpoint.turn = previousTurn;
@@ -23,6 +31,7 @@ struct BattleTurnCommand {
     }
     std::vector<BattleEvent> redo(BattleEngine& engine, std::mt19937& rng) const {
         rng = *phrases;
+        if (engine.currentTurn() == previousTurn && engine.canRedo()) return engine.redoTurn();
         return execute(engine);
     }
 };

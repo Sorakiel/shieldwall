@@ -66,13 +66,15 @@ void ConsoleUI::showArmies(Army& a, Army& b) {
         auto& output = snapshot.armies[team];
         Army& army = *armies[team];
         observers_[team].clear();
+        // Army-wide observers also follow units inserted during the current turn.
+        army.subscribeDamage(observers_[team].journal);
+        army.subscribeDamage(observers_[team].alert);
         output.name = EventFormatter::teamName(team);
         output.totalCost = army.totalCost();
         output.formation = army.formation();
         output.units.reserve(army.size());
         for (std::size_t i = 0; i < army.size(); ++i) {
             Unit& unit = *army.at(i);
-            observers_[team].subscribe(unit);
             const auto* archer = dynamic_cast<const Archer*>(&unit);
             output.clonesCreated = std::max(output.clonesCreated, cloneidentity::parse(unit.name()).number);
             const auto* mage = dynamic_cast<const Mage*>(&unit);
