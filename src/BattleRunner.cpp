@@ -3,7 +3,7 @@
 
 RunResult BattleRunner::run(BattleEngine& engine, Army& a, Army& b, std::mt19937& logRng, BattleMode mode,
                             int turn, const std::function<void(int)>& onTurn,
-                            const std::function<void(int)>& onSave, BattleTurnHistory* history) {
+                            const std::function<void(int)>& onSave, BattleTurnHistory* history, BattleSession* session, SaveData* data) {
     auto activeMode = [&] { return history && history->reviewing ? BattleMode::Manual : mode; };
     auto save = [&]() -> std::optional<TurnAction> {
         try {
@@ -38,6 +38,18 @@ RunResult BattleRunner::run(BattleEngine& engine, Army& a, Army& b, std::mt19937
             if (const auto request = save()) return {false, turn, mode, *request};
             continue;
         }
+        if (action == TurnAction::Column || action == TurnAction::Triple || action == TurnAction::Wall) {
+            if (!session || !data || !history) continue;
+            const auto formation = action == TurnAction::Column ? Formation::Column :
+                action == TurnAction::Triple ? Formation::Triple : Formation::Wall;
+            if (a.formation() == formation && b.formation() == formation) continue;
+            SharedFormationCommand command(*session, *data, formation);
+            command.execute(*session, *data);
+            history->record(command);
+            if (onTurn) onTurn(turn);
+            ui_.showArmies(a, b);
+            continue;
+        }
         const bool repeat = action == TurnAction::Redo;
         if (action == TurnAction::Undo || repeat) {
             const auto* entry = !history ? nullptr : repeat ? history->next() : history->previous();
@@ -52,6 +64,19 @@ RunResult BattleRunner::run(BattleEngine& engine, Army& a, Army& b, std::mt19937
                 }
                 history->reviewing = false;
                 ui_.setBattleProgress(turn, mode);
+                continue;
+            }
+            if (const auto* formation = std::get_if<SharedFormationCommand>(entry)) {
+                if (!session || !data) continue;
+                if (repeat) {
+                    formation->redo(*session, *data);
+                    history->didRedo();
+                } else {
+                    formation->undo(*session, *data);
+                    history->didUndo();
+                }
+                if (onTurn) onTurn(turn);
+                ui_.showArmies(a, b);
                 continue;
             }
             if (!repeat) return {false, turn, mode, TurnAction::Undo};
@@ -107,6 +132,7 @@ RunResult BattleRunner::run(BattleEngine& engine, Army& a, Army& b, std::mt19937
             }
         }
         ++turn;
+        if (session) session->turn = turn;
         if (onTurn)
             onTurn(turn);
         ui_.message("Ход завершён. Состав армий:");

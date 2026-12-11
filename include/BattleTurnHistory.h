@@ -36,7 +36,7 @@ struct BattleModeCommand {
 
 class BattleTurnHistory {
 public:
-    using Command = std::variant<BattleTurnCommand, BattleModeCommand>;
+    using Command = std::variant<BattleTurnCommand, BattleModeCommand, SharedFormationCommand>;
 
     const Command* previous() const { return cursor_ ? &commands_[cursor_ - 1] : nullptr; }
     const Command* next() const { return cursor_ < commands_.size() ? &commands_[cursor_] : nullptr; }

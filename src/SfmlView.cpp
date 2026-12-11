@@ -649,6 +649,12 @@ void SfmlView::finishBattleEvents() {
     if (impl_->state.stage == ViewStage::Battle) impl_->finishEvents();
 }
 void SfmlView::showArmies(const BattleSnapshot& frame) {
+    for (int team = 0; team < 2; ++team) {
+        if (impl_->state.battle.armies[team].formation != frame.armies[team].formation) {
+            impl_->state.offsets[team] = 0;
+            impl_->state.scrolls[team].reset();
+        }
+    }
     impl_->state.battle = frame;
     impl_->state.recruiting = false;
     impl_->clampUnits();
@@ -702,6 +708,13 @@ TurnAction SfmlView::waitForTurn(BattleMode mode) {
         if (const auto action = impl_->poll()) {
             if (*action == sfmlui::Next)
                 break;
+            for (const auto& option : formationui::Options) {
+                if (*action == static_cast<int>(option.action)) {
+                    result = option.kind == Formation::Column ? TurnAction::Column :
+                        option.kind == Formation::Triple ? TurnAction::Triple : TurnAction::Wall;
+                }
+            }
+            if (result != TurnAction::Next) break;
             if (*action == sfmlui::Undo || *action == sfmlui::Redo ||
                 *action == static_cast<int>(uiAction::UndoSession) || *action == static_cast<int>(uiAction::RedoSession)) {
                 if (*action == sfmlui::Undo) result = TurnAction::Undo;

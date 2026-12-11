@@ -351,6 +351,7 @@ TurnAction ConsoleView::waitForTurn(BattleMode mode) {
         message(std::string("L — журнал ударов (") + (settings_.value.hitLog ? "вкл." : "выкл.") +
                 "), F — звук при гибели (" + (settings_.value.deathAlert ? "вкл." : "выкл.") +
                 "). [ — отменить настройку, ] — повторить.");
+        message("1 — колонна по одному; 2 — колонна по три; 3 — стенка на стенку (обе армии).");
         if (undoTurn_) message("U — отменить последнее действие боя.");
         if (redoTurn_) message("R — повторить отменённое действие боя.");
         if (sessionUndo_) message("/undo — отменить переход.");
@@ -367,6 +368,9 @@ TurnAction ConsoleView::waitForTurn(BattleMode mode) {
         }
         std::string command;
         if (!std::getline(in_, command) || command == "0") return TurnAction::Exit;
+        if (command == "1") return TurnAction::Column;
+        if (command == "2") return TurnAction::Triple;
+        if (command == "3") return TurnAction::Wall;
         if (command.empty()) return TurnAction::Next;
         if (command == "a" || command == "A") return TurnAction::Automatic;
         if (command == "m" || command == "M") return TurnAction::Manual;

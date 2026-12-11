@@ -20,7 +20,7 @@ public:
                   BattleMode mode = BattleMode::Automatic, int turn = 0,
                   const std::function<void(int)>& onTurn = {},
                   const std::function<void(int)>& onSave = {},
-                  BattleTurnHistory* history = nullptr);
+                  BattleTurnHistory* history = nullptr, BattleSession* session = nullptr, SaveData* data = nullptr);
 
 private:
     UserInterface& ui_;

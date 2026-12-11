@@ -155,7 +155,7 @@ void testSetupBack(const UnitCatalog& catalog) {
     Fixture file;
     FlowView view;
     view.numbers = {50, 0, 0, std::nullopt, 75, 0};
-    view.actions = {1, uiAction::Back, 2, uiAction::Back, uiAction::Back, 2, 2, 0, 0};
+    view.actions = {1, uiAction::Back, 2, uiAction::Back, uiAction::Back, 2, 2, 50, 0, 0};
     ConsoleUI ui(view);
     Menu(ui, catalog, file.autosave()).run();
     CHECK(view.actions.empty() && view.numbers.empty());
@@ -182,6 +182,7 @@ void testUnifiedRecruitment(const UnitCatalog& catalog) {
     view.actions = {1,
                     2,
                     1,
+                    50,
                     1,
                     1,
                     3,
@@ -251,19 +252,16 @@ void testTeamFormations(const UnitCatalog& catalog) {
     Fixture file;
     FlowView view;
     view.numbers = {120, 0};
-    view.actions = {1, 2, 1, 51, 22, 23, 3, 30, 2, 52, 1, 30, 0, 0};
+    view.actions = {1, 2, 1, 51, 3, 30, 2, 1, 30, 0, 0};
     ConsoleUI ui(view);
     Menu(ui, catalog, file.autosave()).run();
-    CHECK(view.actions.empty() && view.frames.size() == 9);
-    if (view.frames.size() != 9) return;
-    CHECK(view.frames[1].armies[0].formation == Formation::Triple);
-    CHECK(view.frames[2].armies[0].formation == Formation::Column);
-    CHECK(view.frames[3].armies[0].formation == Formation::Triple);
-    CHECK(view.frames[5].activeTeam == 1 && view.frames[5].armies[1].formation == Formation::Column);
-    CHECK(view.frames[7].screen == RecruitmentScreen::Academy &&
-          view.frames[7].armies[1].formation == Formation::Wall);
+    CHECK(view.actions.empty() && !view.frames.empty());
+    for (const auto& frame : view.frames)
+        CHECK(frame.armies[0].formation == Formation::Triple && frame.armies[1].formation == Formation::Triple);
+    for (const auto& choices : view.draftMenus)
+        CHECK(!enabled(choices, 50) && !enabled(choices, 51) && !enabled(choices, 52));
     auto session = BattleReplay::replay(SaveService::loadFromFile(file.autosave()));
-    CHECK(session.armyA->formation() == Formation::Triple && session.armyB->formation() == Formation::Wall);
+    CHECK(session.armyA->formation() == Formation::Triple && session.armyB->formation() == Formation::Triple);
 }
 void testDropTargets(const UnitCatalog& catalog) {
     const std::vector<ArmyCardSlot> slots = {{0, 119.5f}, {1, 270.5f}, {2, 421.5f}, {3, 572.5f}, {4, 723.5f}};
@@ -298,7 +296,7 @@ void testHandoffBack(const UnitCatalog& catalog) {
     FlowView view;
     view.numbers = {75, 0};
     view.handoffResults = {false, true, false, true, false};
-    view.actions = {1, 2, 2, 2, 2, 1, 30, 30, 3, 30, uiAction::Back, 0, 0};
+    view.actions = {1, 2, 2, 50, 50, 2, 1, 30, 30, 3, 30, uiAction::Back, 0, 0};
     ConsoleUI ui(view);
     Menu(ui, catalog, file.autosave()).run();
     CHECK(view.actions.empty() && view.handoffResults.empty());
@@ -311,7 +309,7 @@ void testTypedEdits(const UnitCatalog& catalog) {
     Fixture file;
     FlowView v;
     v.numbers = {120, 0};
-    v.actions = {1, 2, 1, 2, 1, 2, 3, uiAction::ArmyEdit, uiAction::ArmyEdit, 30, 3, 30, 0, 0};
+    v.actions = {1, 2, 1, 50, 2, 1, 2, 3, uiAction::ArmyEdit, uiAction::ArmyEdit, 30, 3, 30, 0, 0};
     v.edits = {{ArmyEdit::Kind::Move, 2, 0}, {ArmyEdit::Kind::Remove, 1, 1}};
     ConsoleUI ui(v);
     Menu(ui, catalog, file.autosave()).run();
@@ -330,7 +328,7 @@ void testPlaybackSaves(const UnitCatalog& catalog, bool closeWindow = false) {
     FlowView v;
     v.numbers = {200, 42};
     // Two heavy fighters keep both of the tested turns active, independent of auto-factory balance.
-    v.actions = {1, 2, 1, 2, 2, 30, 2, 2, 30, 1, 0};
+    v.actions = {1, 2, 1, 50, 2, 2, 30, 2, 2, 30, 1, 0};
     v.texts = {"turn-zero", "turn-one"};
     int seen = 0;
     bool aborted = false;
@@ -455,6 +453,39 @@ void testBattleCommands(const UnitCatalog& catalog) {
     CHECK(result.turn == 3 && result.phase == SavePhase::Result);
 }
 
+void testBattleReformation(const UnitCatalog& catalog) {
+    Fixture file;
+    SaveData game;
+    game.costLimit = 100;
+    game.seed = 42;
+    game.armyA = {{{UnitKind::Heavy, 45, 2, 0, 0, 0, 30}, "Синий"}};
+    game.armyB = {{{UnitKind::Heavy, 45, 2, 0, 0, 0, 30}, "Красный"}};
+    SaveService::saveToFile(game, file.autosave());
+    FlowView view;
+    view.actions = {2, 1, 2, 0};
+    const std::vector<TurnAction> commands{TurnAction::Triple, TurnAction::Next,
+        TurnAction::Wall, TurnAction::Undo, TurnAction::Redo, TurnAction::Undo,
+        TurnAction::Undo, TurnAction::Redo, TurnAction::Column, TurnAction::Exit};
+    const std::vector<Formation> formations{Formation::Column, Formation::Triple, Formation::Triple,
+        Formation::Wall, Formation::Triple, Formation::Wall, Formation::Triple,
+        Formation::Triple, Formation::Triple, Formation::Column};
+    const std::vector<int> turns{0, 0, 1, 1, 1, 1, 1, 0, 1, 1};
+    std::size_t step = 0;
+    view.onWait = [&](BattleMode) {
+        if (step >= commands.size()) return TurnAction::Exit;
+        auto saved = SaveService::loadFromFile(file.autosave());
+        auto replay = BattleReplay::replay(saved);
+        CHECK(saved.turn == turns[step]);
+        CHECK(replay.armyA->formation() == formations[step]);
+        CHECK(replay.armyB->formation() == formations[step]);
+        if (step == 9) CHECK(!view.turnHistory.back().second);
+        return commands[step++];
+    };
+    ConsoleUI ui(view);
+    Menu(ui, catalog, file.autosave()).run();
+    CHECK(step == commands.size() && view.actions.empty());
+}
+
 void testRussianCounts() {
     for (const auto n : {0u, 5u, 11u, 12u, 14u, 25u, 111u})
         CHECK(unitCount(n) == std::to_string(n) + " бойцов");
@@ -479,6 +510,7 @@ int main() {
         testRussianCounts();
         testFormationPlaybackKeepsCheckpoint();
         testBattleCommands(catalog);
+        testBattleReformation(catalog);
     } catch (const std::exception& e) {
         std::cerr << "Flow test exception: " << e.what() << '\n';
         return 1;

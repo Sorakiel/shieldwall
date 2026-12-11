@@ -459,6 +459,24 @@ void Scene::menu(const State& s) {
 
 void Scene::settings(const State& s) {
     header();
+    if (std::any_of(s.choices.begin(), s.choices.end(), [](const MenuChoice& c) {
+            return c.value == formationui::Options.front().action;
+        })) {
+        label("Общий строй армий", 104, 190, 58, paper, true);
+        paragraph("Выберите построение для обеих команд. Между ходами его можно изменить.", 104, 279, 900, 17, muted);
+        const std::string descriptions[] = {"Один боец в каждом ряду.", "До трёх бойцов в каждом ряду.", "Все бойцы стоят на передней линии."};
+        for (std::size_t i = 0; i < formationui::Options.size(); ++i) {
+            const auto& option = formationui::Options[i];
+            const float x = 104.f + 414.f * i;
+            box(x, 400, 390, 230, panel, 16, border);
+            label(option.name, x + 24, 438, 29, paper, true);
+            paragraph(descriptions[i], x + 24, 500, 340, 16, muted);
+            button("Выбрать", x + 24, 564, 342, static_cast<int>(option.action));
+        }
+        button("Назад", 104, 741, FooterButtonWidth, static_cast<int>(uiAction::Back));
+        button("В главное меню", 104 + FooterButtonWidth + FooterGap, 741, FooterButtonWidth, 0);
+        return;
+    }
     const bool shared = std::any_of(s.choices.begin(), s.choices.end(),
                                     [](const MenuChoice& c) { return c.label == "Открытый набор"; });
     const bool seed = contains(s.prompt, "Seed");
@@ -541,21 +559,7 @@ void Scene::recruitment(const State& s) {
                    c.value == 22 ? 1084.f : 1242.f, 801, 148, static_cast<int>(c.value), c.enabled, false, 48);
     label(r.activeTeam == 0 ? "Синяя команда" : "Красная команда", 50, 120, 15, color);
     label(methodScreen(s) ? "Набор армии" : "Военная академия", 48, 145, 43, paper, true);
-    label("ПОСТРОЕНИЕ", 454, 121, 10, muted);
-    for (std::size_t i = 0; i < formationui::Options.size(); ++i) {
-        const auto& option = formationui::Options[i];
-        const auto offered = std::find_if(s.choices.begin(), s.choices.end(),
-            [&](const MenuChoice& choice) { return choice.value == option.action; });
-        if (offered == s.choices.end()) continue;
-        const float x = 454.f + i * 178.f;
-        const bool current = option.kind == r.armies[r.activeTeam].formation;
-        const sf::FloatRect bounds({x, 145}, {168, 38});
-        box(x, 145, 168, 38, current ? gold : bounds.contains(mouse_) ? raised : panel,
-            8, current ? gold : border);
-        const auto caption = u8(option.name);
-        text(caption, x + (168 - textWidth(caption, 13)) / 2, 155, 13, current ? ink : paper);
-        buttons_.push_back({bounds, static_cast<int>(option.action), offered->enabled});
-    }
+    label("Общий строй: " + std::string(formationui::name(r.armies[r.activeTeam].formation)), 454, 155, 16, muted);
     box(1008, 120, 382, 65, panel, 12, border);
     label("БЮДЖЕТ", 1028, 132, 10, muted);
     {
@@ -975,7 +979,14 @@ void Scene::field(const State& s) {
         button("В главное меню", 32 + 3 * step, 778, FooterButtonWidth, 0, true, false, FooterHeight);
         button("Отменить действие боя", 32, 840, FooterButtonWidth, Undo, s.waiting && s.canUndoTurn, false, 40);
         button("Повторить действие боя", 32 + step, 840, FooterButtonWidth, Redo, s.waiting && s.canRedoTurn, false, 40);
-        label("Enter — ход     A — автобой     S — сохранить", 558, 851, 11, muted);
+        label("Общий строй", 558, 839, 12, muted);
+        for (std::size_t i = 0; i < formationui::Options.size(); ++i) {
+            const auto& option = formationui::Options[i];
+            const bool current = s.battle.armies[0].formation == option.kind &&
+                                 s.battle.armies[1].formation == option.kind;
+            button(option.name, 558.f + i * 276.f, 855, 266, static_cast<int>(option.action),
+                   s.waiting && !s.playing && !current, false, 35);
+        }
         label("Скорость", 643, 109, 12, muted);
         const int speedActions[] = {SpeedHalf, Speed, Speed2};
         const std::string speedNames[] = {"0.5×", "1×", "2×"};

@@ -133,7 +133,7 @@ void testPurchaseAndStartingRecords(const UnitCatalog& catalog) {
     SaveFile file;
     ScriptView view;
     view.numbers = {50, 4242, 1, 2, 1};
-    view.actions = {1, 2, 1, 2, 1, 2, 1, 20, 3, 1, 21, 30, 2, 3, 1, 30, 0};
+    view.actions = {1, 2, 1, 50, 2, 1, 2, 1, 20, 3, 1, 21, 30, 2, 3, 1, 30, 0};
     ConsoleUI ui(view);
     Menu(ui, catalog, file.path).run();
     const SaveData saved = SaveService::loadFromFile(file.path);
@@ -159,14 +159,14 @@ void testRecruitmentResume(const UnitCatalog& catalog) {
     SaveFile file;
     ScriptView first;
     first.numbers = {40, 7};
-    first.actions = {1, 2, 1, 2, 1, 0, 0};
+    first.actions = {1, 2, 1, 50, 2, 1, 0, 0};
     ConsoleUI firstUi(first);
     Menu(firstUi, catalog, file.path).run();
     const SaveData partial = SaveService::loadFromFile(file.path);
     CHECK(partial.phase == SavePhase::Recruitment && partial.turn == 0);
     CHECK(partial.armyA.size() == 1 && partial.armyB.empty());
     ScriptView second;
-    second.actions = {2, 1, 2, 1, 2, 2, 30, 2, 1, 30, 0};
+    second.actions = {2, 1, 2, 1, 50, 2, 2, 30, 2, 1, 30, 0};
     ConsoleUI secondUi(second);
     Menu(secondUi, catalog, file.path).run();
     const SaveData completed = SaveService::loadFromFile(file.path);
@@ -252,7 +252,7 @@ void testAutosaveFailureIsReported(const UnitCatalog& catalog) {
     { std::ofstream out(file.path); out << "not a directory"; }
     ScriptView view;
     view.numbers = {40, 42};
-    view.actions = {1,1,1,1,30,1,30,0};
+    view.actions = {1,1,1,50, 1,30,1,30,0};
     ConsoleUI ui(view);
     Menu(ui, catalog, file.path + "/autosave.txt").run();
     CHECK(view.hasMessage("Не удалось создать папку автосохранения"));
@@ -263,7 +263,7 @@ void testCooperativePrivacy(const UnitCatalog& catalog) {
     SaveFile file;
     ScriptView view;
     view.numbers = {40, 42};
-    view.actions = {1, 1, 2, 2, 1, 30, 2, 2, 30, 0};
+    view.actions = {1, 1, 2, 50, 2, 1, 30, 2, 2, 30, 0};
     ConsoleUI ui(view);
     Menu(ui, catalog, file.path).run();
     CHECK((view.handoffs == std::vector<int>{0, 1}));
@@ -325,7 +325,7 @@ void testConsoleCancellationAndNavigation(const UnitCatalog& catalog) {
     {
         SaveFile file;
         // Cancel remove, and both the source and destination position of move.
-        std::istringstream input("1\n50\n0\n2\n1\n2\n1\n1\n7\n0\n8\n0\n8\n1\n0\n10\n1\n7\n0\n0\n");
+        std::istringstream input("1\n50\n0\n2\n1\n1\n2\n1\n1\n7\n0\n8\n0\n8\n1\n0\n10\n1\n7\n0\n0\n");
         std::ostringstream output;
         ConsoleUI ui(input, output);
         Menu(ui, catalog, file.path).run();
@@ -340,7 +340,7 @@ void testConsoleCancellationAndNavigation(const UnitCatalog& catalog) {
         ScriptView view;
         view.numbers = {70, 42};
         // Ready -> red methods -> blue methods -> confirm retained armies.
-        view.actions = {1,2,1,1,30,1,30,uiAction::Back,uiAction::Back,30,30,0,0};
+        view.actions = {1,2,1,50, 1,30,1,30,uiAction::Back,uiAction::Back,30,30,0,0};
         ConsoleUI ui(view);
         Menu(ui, catalog, file.path).run();
         CHECK(view.actions.empty());
@@ -352,7 +352,7 @@ void testSpecialUnitRecruitment(const UnitCatalog& catalog) {
     SaveFile file;
     ScriptView first;
     first.numbers = {70, 9};
-    first.actions = {1, 2, 1, 2, 4, 5, 0, 0};
+    first.actions = {1, 2, 1, 50, 2, 4, 5, 0, 0};
     ConsoleUI firstUi(first);
     Menu(firstUi, catalog, file.path).run();
     const auto partial = SaveService::loadFromFile(file.path);
@@ -372,7 +372,7 @@ void testSpecialUnitRecruitment(const UnitCatalog& catalog) {
     }
     CHECK(mageButton && healerButton && separateExit);
     ScriptView second;
-    second.actions = {2, 1, 2, 1, 30, 2, 4, 30, 0, 0};
+    second.actions = {2, 1, 2, 1, 50, 30, 2, 4, 30, 0, 0};
     ConsoleUI secondUi(second);
     Menu(secondUi, catalog, file.path).run();
     const auto restored = SaveService::loadFromFile(file.path);
@@ -383,7 +383,7 @@ void testSpecialUnitRecruitment(const UnitCatalog& catalog) {
     SaveFile limited;
     ScriptView budget;
     budget.numbers = {40, 9};
-    budget.actions = {1, 2, 1, 2, 4, 5, 1, 30, 1, 0, 0};
+    budget.actions = {1, 2, 1, 50, 2, 4, 5, 1, 30, 1, 0, 0};
     ConsoleUI budgetUi(budget);
     Menu(budgetUi, catalog, limited.path).run();
     const auto saved = SaveService::loadFromFile(limited.path);
@@ -402,7 +402,7 @@ void testArmyFactorySelection(const UnitCatalog& catalog) {
         SaveFile file;
         ScriptView view;
         view.numbers = {200, 77};
-        view.actions = {1,2,1,action,30,action,30,0,0};
+        view.actions = {1,2,1,50, action,30,action,30,0,0};
         ConsoleUI ui(view);
         Menu(ui, catalog, file.path).run();
         const auto saved = SaveService::loadFromFile(file.path);
@@ -418,7 +418,7 @@ void testArmyFactorySelection(const UnitCatalog& catalog) {
 
 void testConsoleSpecialUnits(const UnitCatalog& catalog) {
     SaveFile file;
-    std::istringstream input("1\n70\n9\n2\n1\n2\n4\n5\n10\n3\n7\n0\n0\n");
+    std::istringstream input("1\n70\n9\n2\n1\n1\n2\n4\n5\n10\n3\n7\n0\n0\n");
     std::ostringstream output;
     ConsoleUI ui(input, output);
     Menu(ui, catalog, file.path).run();
@@ -432,7 +432,7 @@ void testConsoleSpecialUnits(const UnitCatalog& catalog) {
     std::istringstream source("version;1\nhealer;18;2;8;3;0;22\nmage;14;2;60;3;0;25\n");
     const auto reordered = UnitCatalog::loadFromStream(source, "reordered");
     SaveFile other;
-    std::istringstream commands("1\n70\n9\n2\n1\n2\n1\n2\n6\n1\n7\n0\n0\n");
+    std::istringstream commands("1\n70\n9\n2\n1\n1\n2\n1\n2\n6\n1\n7\n0\n0\n");
     std::ostringstream text;
     ConsoleUI reorderedUi(commands, text);
     Menu(reorderedUi, reordered, other.path).run();
@@ -448,7 +448,7 @@ void testFortificationRecruitment(const UnitCatalog& catalog) {
     SaveFile file;
     ScriptView first;
     first.numbers = {90, 9};
-    first.actions = {1, 2, 1, 2, 6, 1, 0, 0};
+    first.actions = {1, 2, 1, 50, 2, 6, 1, 0, 0};
     ConsoleUI ui(first);
     Menu(ui, catalog, file.path).run();
     const auto saved = SaveService::loadFromFile(file.path);
@@ -472,7 +472,7 @@ void testFortificationRecruitment(const UnitCatalog& catalog) {
         }
     CHECK(enabled && disabled && visible);
     ScriptView loaded;
-    loaded.actions = {2, 1, 2, 1, 30, 2, 6, 30, 0, 0};
+    loaded.actions = {2, 1, 2, 1, 50, 30, 2, 6, 30, 0, 0};
     ConsoleUI loadedUi(loaded);
     Menu(loadedUi, catalog, file.path).run();
     const auto ready = SaveService::loadFromFile(file.path);
@@ -493,7 +493,7 @@ void testFortificationRecruitment(const UnitCatalog& catalog) {
     std::istringstream source("version;1\ngulyay_gorod;1000;0;0;0;0;42\nhealer;18;2;8;3;0;22\n");
     const auto reordered = UnitCatalog::loadFromStream(source, "fort-first");
     SaveFile other;
-    std::istringstream commands("1\n90\n9\n2\n1\n2\n1\n2\n0\n0\n");
+    std::istringstream commands("1\n90\n9\n2\n1\n1\n2\n1\n2\n0\n0\n");
     std::ostringstream output;
     ConsoleUI console(commands, output);
     Menu(console, reordered, other.path).run();
@@ -512,7 +512,7 @@ void testFortificationBudgetAndGeneration(const UnitCatalog& catalog) {
         SaveFile file;
         ScriptView view;
         view.numbers = {budget, 9};
-        view.actions = {1, 2, 1, 2, 6, 0, 0};
+        view.actions = {1, 2, 1, 50, 2, 6, 0, 0};
         ConsoleUI ui(view);
         Menu(ui, catalog, file.path).run();
         const auto saved = SaveService::loadFromFile(file.path);
@@ -529,7 +529,7 @@ void testFortificationBudgetAndGeneration(const UnitCatalog& catalog) {
     SaveFile file;
     ScriptView view;
     view.numbers = {42, 9};
-    view.actions = {1, 2, 1, 3, 0, 0};
+    view.actions = {1, 2, 1, 50, 3, 0, 0};
     ConsoleUI ui(view);
     Menu(ui, catalog, file.path).run();
     bool shown = false;

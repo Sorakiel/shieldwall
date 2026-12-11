@@ -98,11 +98,11 @@ namespace {
 
     void testMenu() {
         const auto catalog = UnitCatalog::loadFromFile("data/units.txt");
-        const std::string script = "1\n9\n40\n42\n1\n1\n1\n99\n7\n1\n7\n1\n0\n0\n";
+        const std::string script = "1\n9\n40\n42\n1\n1\n1\n1\n99\n7\n1\n7\n1\n0\n0\n";
         const std::string first = menuOutput(script, catalog);
         CHECK(first == menuOutput(script, catalog));
         CHECK(contains(first, "Введите целое число от 10"));
-        CHECK(contains(first, "Введите целое число от 0 до 13"));
+        CHECK(contains(first, "Введите целое число от 0 до 10"));
         CHECK(contains(first, "Отменить изменение") && contains(first, "Повторить изменение"));
         CHECK(contains(first, "Ход завершён"));
         CHECK(contains(first, "Итог: победили"));
@@ -112,9 +112,9 @@ namespace {
         for (const std::string scriptBeforeBattle : {"", "1\n10\n", "1\n10\n42\n1\n1\n", "1\n10\n42\n1\n1\n1\n1\n0\n"}) {
             CHECK(!contains(menuOutput(scriptBeforeBattle, catalog), "Ход завершён"));
         }
-        const std::string regenerated = menuOutput("1\n40\n0\n1\n1\n1\n1\n7\n1\n1\n7\n1\n0\n0\n", catalog);
+        const std::string regenerated = menuOutput("1\n40\n0\n1\n1\n1\n1\n1\n7\n1\n1\n7\n1\n0\n0\n", catalog);
         CHECK(contains(regenerated, "Итог: победили"));
-        const std::string reset = menuOutput("1\n40\n42\n1\n1\n1\n7\n1\n7\n1\n1\n10\n0\n1\n1\n1\n7\n1\n7\n1\n0\n0\n",catalog);
+        const std::string reset = menuOutput("1\n40\n42\n1\n1\n1\n1\n7\n1\n7\n1\n1\n10\n0\n1\n1\n1\n1\n7\n1\n7\n1\n0\n0\n",catalog);
         const auto result = reset.find("Итог: победили");
         CHECK(result != std::string::npos);
         CHECK(reset.find("Итог: победили", result + 1) != std::string::npos);
@@ -307,7 +307,7 @@ namespace {
     void testMenuSendsExplicitStagesToView() {
         RecordingView view;
         view.numbers = { 40, 42 };
-        view.actions = {1,1,1,1,30,1,30,1,0,0};
+        view.actions = {1,1,1,50, 1,30,1,30,1,0,0};
         ConsoleUI ui(view);
         const auto catalog = UnitCatalog::loadFromFile("data/units.txt");
         Menu(ui, catalog, "build/ui-menu-tests/autosave.txt").run();
